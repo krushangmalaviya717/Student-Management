@@ -16,7 +16,7 @@ if (!is_logged_in() && isset($_SESSION['student']['id'])) {
     exit;
 }
 
-require_login();
+require_permission('students.print');
 
 $pdo = db();
 $paymentId = (int)($_GET['id'] ?? 0);

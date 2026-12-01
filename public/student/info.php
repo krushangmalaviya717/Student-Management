@@ -1,5 +1,5 @@
 <?php
-$pageTitle = 'ક્લાસ વિશે માહિતી અને નિયમો - Devangi Classes';
+$pageTitle = 'ક્લાસ વિશે માહિતી અને નિયમો - Devangi Student';
 $activePage = 'info';
 $showPublicHeader = true;
 $showBackBtn = true;

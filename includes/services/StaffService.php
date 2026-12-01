@@ -9,11 +9,63 @@ require_once __DIR__ . '/../auth.php';
 
 class StaffService
 {
+    private static bool $scheduleColumnsChecked = false;
+
+    /**
+     * Ensure duty_type, shift_in_time, shift_out_time columns exist on staff table.
+     */
+    public static function ensureScheduleColumns(): void
+    {
+        if (self::$scheduleColumnsChecked) {
+            return;
+        }
+        $pdo = db();
+        $chk = $pdo->query("SHOW COLUMNS FROM staff LIKE 'duty_type'")->fetch();
+        if (!$chk) {
+            $pdo->exec("
+                ALTER TABLE staff
+                    ADD COLUMN duty_type ENUM('full_day','half_day') NOT NULL DEFAULT 'full_day' AFTER salary_type,
+                    ADD COLUMN shift_in_time TIME DEFAULT NULL AFTER duty_type,
+                    ADD COLUMN shift_out_time TIME DEFAULT NULL AFTER shift_in_time
+            ");
+        }
+        $chkPin = $pdo->query("SHOW COLUMNS FROM staff LIKE 'punch_pin'")->fetch();
+        if (!$chkPin) {
+            $pdo->exec("
+                ALTER TABLE staff
+                    ADD COLUMN punch_pin VARCHAR(10) DEFAULT NULL AFTER shift_out_time,
+                    ADD COLUMN punch_device_token VARCHAR(64) DEFAULT NULL AFTER punch_pin
+            ");
+        }
+        self::$scheduleColumnsChecked = true;
+    }
+
+    /**
+     * Normalize HTML time input (HH:MM or HH:MM:SS) to HH:MM:SS or null.
+     */
+    private static function normalizeTimeInput(?string $time): ?string
+    {
+        $time = trim((string)$time);
+        if ($time === '') {
+            return null;
+        }
+        if (preg_match('/^(\d{2}):(\d{2})(?::(\d{2}))?$/', $time, $m)) {
+            $h = (int)$m[1];
+            $i = (int)$m[2];
+            $s = isset($m[3]) ? (int)$m[3] : 0;
+            if ($h >= 0 && $h <= 23 && $i >= 0 && $i <= 59 && $s >= 0 && $s <= 59) {
+                return sprintf('%02d:%02d:%02d', $h, $i, $s);
+            }
+        }
+        return null;
+    }
+
     /**
      * Get list of staff with optional filtering
      */
     public static function getAllStaff(?string $status = null, ?int $batchId = null, ?string $search = null): array
     {
+        self::ensureScheduleColumns();
         $pdo = db();
         $params = [];
         $where = [];
@@ -43,9 +95,12 @@ class StaffService
         $sql = "SELECT s.*, 
                        u.email AS user_email, 
                        u.status AS user_status, 
+                       u.role_id AS user_role_id,
+                       r.display_name AS user_role_display,
                        u.last_login_at
                 FROM staff s
                 LEFT JOIN users u ON u.id = s.user_id
+                LEFT JOIN roles r ON r.id = u.role_id
                 {$whereClause}
                 ORDER BY s.status ASC, s.name ASC";
 
@@ -90,14 +145,18 @@ class StaffService
      */
     public static function getStaffById(int $id): ?array
     {
+        self::ensureScheduleColumns();
         $pdo = db();
         $stmt = $pdo->prepare("
             SELECT s.*, 
                    u.email AS user_email, 
                    u.status AS user_status, 
+                   u.role_id AS user_role_id,
+                   r.display_name AS user_role_display,
                    u.last_login_at
             FROM staff s
             LEFT JOIN users u ON u.id = s.user_id
+            LEFT JOIN roles r ON r.id = u.role_id
             WHERE s.id = ?
         ");
         $stmt->execute([$id]);
@@ -119,6 +178,7 @@ class StaffService
      */
     public static function createStaff(array $data, int $actorId): int
     {
+        self::ensureScheduleColumns();
         $pdo = db();
         $pdo->beginTransaction();
 
@@ -131,10 +191,19 @@ class StaffService
             $joiningDate = !empty($data['joining_date']) ? $data['joining_date'] : date('Y-m-d');
             $salary = isset($data['salary']) && is_numeric($data['salary']) ? (float)$data['salary'] : 0.00;
             $salaryType = in_array($data['salary_type'] ?? '', ['monthly', 'per_day', 'per_hour']) ? $data['salary_type'] : 'monthly';
+            $dutyType = in_array($data['duty_type'] ?? '', ['full_day', 'half_day'], true) ? $data['duty_type'] : 'full_day';
+            $shiftInTime = self::normalizeTimeInput($data['shift_in_time'] ?? null);
+            $shiftOutTime = self::normalizeTimeInput($data['shift_out_time'] ?? null);
+            $punchPinRaw = preg_replace('/\D/', '', (string)($data['punch_pin'] ?? ''));
+            $punchPin = ($punchPinRaw !== '') ? substr($punchPinRaw, 0, 6) : null;
             $address = trim($data['address'] ?? '') ?: null;
             $emergencyContact = trim($data['emergency_contact'] ?? '') ?: null;
             $status = in_array($data['status'] ?? '', ['active', 'inactive'], true) ? $data['status'] : 'active';
             $notes = trim($data['notes'] ?? '') ?: null;
+
+            if ($shiftInTime && $shiftOutTime && strtotime($shiftOutTime) <= strtotime($shiftInTime)) {
+                throw new InvalidArgumentException('Shift Out Time must be after Shift In Time.');
+            }
 
             if (empty($name)) {
                 throw new InvalidArgumentException('સ્ટાફનું નામ દાખલ કરવું ફરજિયાત છે.');
@@ -148,26 +217,47 @@ class StaffService
             $password = $data['password'] ?? '';
 
             if ($createLogin) {
-                if (empty($email)) {
-                    throw new InvalidArgumentException('સિસ્ટમ લોગિન માટે ઈમેલ આપવો જરૂરી છે.');
+                $phone10 = normalize_login_phone($phone);
+                if (empty($email) && !$phone10) {
+                    throw new InvalidArgumentException('સિસ્ટમ લોગિન માટે 10 અંકનો મોબાઇલ નંબર અથવા ઈમેલ આપવો જરૂરી છે.');
                 }
-                if (strlen($password) < 6) {
-                    throw new InvalidArgumentException('પાસવર્ડ ઓછામાં ઓછો 6 અક્ષરનો હોવો જોઈએ.');
+                $strengthErr = validate_password_strength($password);
+                if ($strengthErr !== null) {
+                    throw new InvalidArgumentException($strengthErr);
                 }
 
                 // Check if email already used in users table
-                $uStmt = $pdo->prepare("SELECT id FROM users WHERE email = ?");
-                $uStmt->execute([$email]);
-                if ($uStmt->fetch()) {
-                    throw new InvalidArgumentException("આ ઈમેલ ({$email}) પર પહેલેથી યુઝર એકાઉન્ટ ઉપલબ્ધ છે.");
+                if ($email) {
+                    $uStmt = $pdo->prepare("SELECT id FROM users WHERE email = ?");
+                    $uStmt->execute([$email]);
+                    if ($uStmt->fetch()) {
+                        throw new InvalidArgumentException("આ ઈમેલ ({$email}) પર પહેલેથી યુઝર એકાઉન્ટ ઉપલબ્ધ છે.");
+                    }
+                }
+                // Check if phone already used in users table
+                if ($phone10) {
+                    $pStmt = $pdo->prepare("SELECT id FROM users WHERE RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(phone,''), ' ', ''), '-', ''), '+', ''), 10) = ?");
+                    $pStmt->execute([$phone10]);
+                    if ($pStmt->fetch()) {
+                        throw new InvalidArgumentException("આ મોબાઇલ નંબર ({$phone}) પર પહેલેથી લોગિન એકાઉન્ટ ઉપલબ્ધ છે.");
+                    }
                 }
 
-                // Get role ID for staff
-                $roleStmt = $pdo->prepare("SELECT id FROM roles WHERE name = 'staff' LIMIT 1");
-                $roleStmt->execute();
-                $staffRoleId = (int)$roleStmt->fetchColumn();
+                // Resolve role ID (Super Admin can choose custom staff role; others get default 'staff' role)
+                $staffRoleId = 0;
+                $requestedRoleId = (int)($data['role_id'] ?? 0);
+                if ($requestedRoleId > 0 && is_super_admin()) {
+                    $rChk = $pdo->prepare("SELECT id, name, admin_panel_access FROM roles WHERE id = ? LIMIT 1");
+                    $rChk->execute([$requestedRoleId]);
+                    $rRow = $rChk->fetch(PDO::FETCH_ASSOC);
+                    if ($rRow && $rRow['name'] !== ROLE_SUPER_ADMIN && (int)$rRow['admin_panel_access'] === 1) {
+                        $staffRoleId = (int)$rRow['id'];
+                    }
+                }
                 if (!$staffRoleId) {
-                    $staffRoleId = 3;
+                    $roleStmt = $pdo->prepare("SELECT id FROM roles WHERE name = 'staff' LIMIT 1");
+                    $roleStmt->execute();
+                    $staffRoleId = (int)$roleStmt->fetchColumn() ?: 3;
                 }
 
                 $insUser = $pdo->prepare("
@@ -178,7 +268,7 @@ class StaffService
                     $staffRoleId,
                     $name,
                     $email,
-                    $phone,
+                    $phone10 ?: $phone,
                     password_hash($password, PASSWORD_DEFAULT),
                     $status
                 ]);
@@ -189,14 +279,14 @@ class StaffService
             $insStaff = $pdo->prepare("
                 INSERT INTO staff (
                     user_id, name, phone, email, designation, specialization,
-                    joining_date, salary, salary_type, address, emergency_contact,
-                    status, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    joining_date, salary, salary_type, duty_type, shift_in_time, shift_out_time,
+                    punch_pin, address, emergency_contact, status, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ");
             $insStaff->execute([
                 $userId, $name, $phone, $email, $designation, $specialization,
-                $joiningDate, $salary, $salaryType, $address, $emergencyContact,
-                $status, $notes
+                $joiningDate, $salary, $salaryType, $dutyType, $shiftInTime, $shiftOutTime,
+                $punchPin, $address, $emergencyContact, $status, $notes
             ]);
             $staffId = (int)$pdo->lastInsertId();
 
@@ -249,10 +339,19 @@ class StaffService
             $joiningDate = !empty($data['joining_date']) ? $data['joining_date'] : $existing['joining_date'];
             $salary = isset($data['salary']) && is_numeric($data['salary']) ? (float)$data['salary'] : 0.00;
             $salaryType = in_array($data['salary_type'] ?? '', ['monthly', 'per_day', 'per_hour']) ? $data['salary_type'] : 'monthly';
+            $dutyType = in_array($data['duty_type'] ?? '', ['full_day', 'half_day'], true) ? $data['duty_type'] : ($existing['duty_type'] ?? 'full_day');
+            $shiftInTime = self::normalizeTimeInput($data['shift_in_time'] ?? null);
+            $shiftOutTime = self::normalizeTimeInput($data['shift_out_time'] ?? null);
+            $punchPinRaw = preg_replace('/\D/', '', (string)($data['punch_pin'] ?? ''));
+            $punchPin = ($punchPinRaw !== '') ? substr($punchPinRaw, 0, 6) : null;
             $address = trim($data['address'] ?? '') ?: null;
             $emergencyContact = trim($data['emergency_contact'] ?? '') ?: null;
             $status = in_array($data['status'] ?? '', ['active', 'inactive'], true) ? $data['status'] : 'active';
             $notes = trim($data['notes'] ?? '') ?: null;
+
+            if ($shiftInTime && $shiftOutTime && strtotime($shiftOutTime) <= strtotime($shiftInTime)) {
+                throw new InvalidArgumentException('Shift Out Time must be after Shift In Time.');
+            }
 
             if (empty($name)) {
                 throw new InvalidArgumentException('સ્ટાફનું નામ દાખલ કરવું ફરજિયાત છે.');
@@ -265,6 +364,7 @@ class StaffService
             $password = $data['password'] ?? '';
             $createLogin = !empty($data['create_login']);
 
+            $phone10 = normalize_login_phone($phone);
             if ($userId) {
                 // Update existing user credentials
                 if ($email) {
@@ -274,16 +374,38 @@ class StaffService
                         throw new InvalidArgumentException("આ ઈમેલ ({$email}) અન્ય યુઝર સાથે જોડાયેલ છે.");
                     }
                 }
+                if ($phone10) {
+                    $pChk = $pdo->prepare("SELECT id FROM users WHERE RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(phone,''), ' ', ''), '-', ''), '+', ''), 10) = ? AND id != ?");
+                    $pChk->execute([$phone10, $userId]);
+                    if ($pChk->fetch()) {
+                        throw new InvalidArgumentException("આ મોબાઇલ નંબર ({$phone}) અન્ય લોગિન યુઝર સાથે જોડાયેલ છે.");
+                    }
+                }
 
                 $userSql = "UPDATE users SET name = ?, email = ?, phone = ?, status = ?";
-                $userParams = [$name, $email, $phone, $status];
+                $userParams = [$name, $email, $phone10 ?: $phone, $status];
+
+                // Super Admin can update staff's assigned role (never to super_admin)
+                $requestedRoleId = (int)($data['role_id'] ?? 0);
+                if ($requestedRoleId > 0 && is_super_admin()) {
+                    $rChk = $pdo->prepare("SELECT id, name, admin_panel_access FROM roles WHERE id = ? LIMIT 1");
+                    $rChk->execute([$requestedRoleId]);
+                    $rRow = $rChk->fetch(PDO::FETCH_ASSOC);
+                    if ($rRow && $rRow['name'] !== ROLE_SUPER_ADMIN && (int)$rRow['admin_panel_access'] === 1) {
+                        $userSql .= ", role_id = ?";
+                        $userParams[] = (int)$rRow['id'];
+                    }
+                }
 
                 if (!empty($password)) {
-                    if (strlen($password) < 6) {
-                        throw new InvalidArgumentException('પાસવર્ડ ઓછામાં ઓછો 6 અક્ષરનો હોવો જોઈએ.');
+                    $strengthErr = validate_password_strength($password);
+                    if ($strengthErr !== null) {
+                        throw new InvalidArgumentException($strengthErr);
                     }
-                    $userSql .= ", password_hash = ?";
+                    $userSql .= ", password_hash = ?, session_version = session_version + 1";
                     $userParams[] = password_hash($password, PASSWORD_DEFAULT);
+                } elseif ($status !== $existing['status'] || ($requestedRoleId > 0 && is_super_admin() && $requestedRoleId !== (int)($existing['user_role_id'] ?? 0))) {
+                    $userSql .= ", session_version = session_version + 1";
                 }
                 $userSql .= " WHERE id = ?";
                 $userParams[] = $userId;
@@ -291,22 +413,44 @@ class StaffService
                 $pdo->prepare($userSql)->execute($userParams);
             } elseif ($createLogin) {
                 // Create brand new login for staff
-                if (empty($email)) {
-                    throw new InvalidArgumentException('સિસ્ટમ લોગિન માટે ઈમેલ આપવો જરૂરી છે.');
+                if (empty($email) && !$phone10) {
+                    throw new InvalidArgumentException('સિસ્ટમ લોગિન માટે 10 અંકનો મોબાઇલ નંબર અથવા ઈમેલ આપવો જરૂરી છે.');
                 }
-                if (strlen($password) < 6) {
-                    throw new InvalidArgumentException('પાસવર્ડ ઓછામાં ઓછો 6 અક્ષરનો હોવો જોઈએ.');
-                }
-
-                $uStmt = $pdo->prepare("SELECT id FROM users WHERE email = ?");
-                $uStmt->execute([$email]);
-                if ($uStmt->fetch()) {
-                    throw new InvalidArgumentException("આ ઈમેલ ({$email}) પર પહેલેથી યુઝર એકાઉન્ટ ઉપલબ્ધ છે.");
+                $strengthErr = validate_password_strength($password);
+                if ($strengthErr !== null) {
+                    throw new InvalidArgumentException($strengthErr);
                 }
 
-                $roleStmt = $pdo->prepare("SELECT id FROM roles WHERE name = 'staff' LIMIT 1");
-                $roleStmt->execute();
-                $staffRoleId = (int)$roleStmt->fetchColumn() ?: 3;
+                if ($email) {
+                    $uStmt = $pdo->prepare("SELECT id FROM users WHERE email = ?");
+                    $uStmt->execute([$email]);
+                    if ($uStmt->fetch()) {
+                        throw new InvalidArgumentException("આ ઈમેલ ({$email}) પર પહેલેથી યુઝર એકાઉન્ટ ઉપલબ્ધ છે.");
+                    }
+                }
+                if ($phone10) {
+                    $pStmt = $pdo->prepare("SELECT id FROM users WHERE RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(phone,''), ' ', ''), '-', ''), '+', ''), 10) = ?");
+                    $pStmt->execute([$phone10]);
+                    if ($pStmt->fetch()) {
+                        throw new InvalidArgumentException("આ મોબાઇલ નંબર ({$phone}) પર પહેલેથી લોગિન એકાઉન્ટ ઉપલબ્ધ છે.");
+                    }
+                }
+
+                $staffRoleId = 0;
+                $requestedRoleId = (int)($data['role_id'] ?? 0);
+                if ($requestedRoleId > 0 && is_super_admin()) {
+                    $rChk = $pdo->prepare("SELECT id, name, admin_panel_access FROM roles WHERE id = ? LIMIT 1");
+                    $rChk->execute([$requestedRoleId]);
+                    $rRow = $rChk->fetch(PDO::FETCH_ASSOC);
+                    if ($rRow && $rRow['name'] !== ROLE_SUPER_ADMIN && (int)$rRow['admin_panel_access'] === 1) {
+                        $staffRoleId = (int)$rRow['id'];
+                    }
+                }
+                if (!$staffRoleId) {
+                    $roleStmt = $pdo->prepare("SELECT id FROM roles WHERE name = 'staff' LIMIT 1");
+                    $roleStmt->execute();
+                    $staffRoleId = (int)$roleStmt->fetchColumn() ?: 3;
+                }
 
                 $insUser = $pdo->prepare("
                     INSERT INTO users (role_id, name, email, phone, password_hash, status)
@@ -316,7 +460,7 @@ class StaffService
                     $staffRoleId,
                     $name,
                     $email,
-                    $phone,
+                    $phone10 ?: $phone,
                     password_hash($password, PASSWORD_DEFAULT),
                     $status
                 ]);
@@ -335,6 +479,10 @@ class StaffService
                     joining_date = ?,
                     salary = ?,
                     salary_type = ?,
+                    duty_type = ?,
+                    shift_in_time = ?,
+                    shift_out_time = ?,
+                    punch_pin = ?,
                     address = ?,
                     emergency_contact = ?,
                     status = ?,
@@ -343,8 +491,8 @@ class StaffService
             ");
             $upd->execute([
                 $userId, $name, $phone, $email, $designation, $specialization,
-                $joiningDate, $salary, $salaryType, $address, $emergencyContact,
-                $status, $notes, $id
+                $joiningDate, $salary, $salaryType, $dutyType, $shiftInTime, $shiftOutTime,
+                $punchPin, $address, $emergencyContact, $status, $notes, $id
             ]);
 
             // Sync batch assignments
@@ -390,7 +538,7 @@ class StaffService
         $pdo->prepare("UPDATE staff SET status = ? WHERE id = ?")->execute([$newStatus, $id]);
 
         if (!empty($staff['user_id'])) {
-            $pdo->prepare("UPDATE users SET status = ? WHERE id = ?")->execute([$newStatus, $staff['user_id']]);
+            $pdo->prepare("UPDATE users SET status = ?, session_version = session_version + 1 WHERE id = ?")->execute([$newStatus, $staff['user_id']]);
         }
 
         log_audit('staff', $id, 'toggle_status', ['old_status' => $staff['status']], ['new_status' => $newStatus]);

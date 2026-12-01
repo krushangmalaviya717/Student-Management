@@ -1,5 +1,5 @@
 <?php
-$pageTitle = 'પેમેન્ટ પહોંચ - Devangi Classes';
+$pageTitle = 'પેમેન્ટ પહોંચ - Devangi Student';
 $activePage = 'receipt';
 $backUrl = '/public/student/fees.php';
 require_once __DIR__ . '/includes/header.php';

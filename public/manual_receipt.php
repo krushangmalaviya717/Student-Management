@@ -4,7 +4,7 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/services/PaymentService.php';
 require_once __DIR__ . '/../includes/services/BatchService.php';
 require_once __DIR__ . '/../includes/services/WhatsAppService.php';
-require_admin();
+require_permission('payments.manual_receipt');
 
 $pdo = db();
 $user = current_user();
@@ -80,7 +80,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $method = trim($_POST['method'] ?? 'cash');
-            $allowedMethods = ['cash', 'upi', 'bank_transfer', 'cheque', 'card', 'other'];
+            $allowedMethods = ['cash', 'upi', 'card', 'other'];
             if (!in_array($method, $allowedMethods, true)) {
                 $method = 'cash';
             }
@@ -202,6 +202,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $error = $e->getMessage();
         }
     } elseif ($action === 'delete_manual_receipt') {
+        require_permission('payments.delete');
         try {
             $deletePaymentId = (int)($_POST['delete_payment_id'] ?? 0);
             $secretPin = trim($_POST['secret_pin'] ?? '');
@@ -513,7 +514,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
                 <div class="form-group">
                     <label for="studentMobileInput">Student Mobile Number *</label>
-                    <input type="tel" name="student_mobile" id="studentMobileInput" required maxlength="14" value="<?= $preselectedStudent ? e($preselectedStudent['student_mobile']) : '' ?>" placeholder="10-digit mobile number">
+                    <input type="tel" name="student_mobile" id="studentMobileInput" required maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" value="<?= $preselectedStudent ? e($preselectedStudent['student_mobile']) : '' ?>" placeholder="10-digit mobile number">
                 </div>
 
                 <div class="form-group">
@@ -584,7 +585,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <label for="amountInput">Amount to Collect (₹) *</label>
                     <div class="currency-input-wrap">
                         <span class="currency-symbol">₹</span>
-                        <input type="number" step="0.01" min="1" name="amount" id="amountInput" required placeholder="0.00" class="currency-input" oninput="updateAmountWords(this.value)">
+                        <input type="number" step="1" min="1" name="amount" id="amountInput" required placeholder="0" class="currency-input" oninput="updateAmountWords(this.value)">
                     </div>
 
                     <div class="chip-group">
@@ -608,49 +609,20 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <div class="method-grid">
                         <label class="method-label"><input type="radio" name="method" value="cash" checked><span>Cash</span></label>
                         <label class="method-label"><input type="radio" name="method" value="upi"><span>UPI / GPay</span></label>
-                        <label class="method-label"><input type="radio" name="method" value="bank_transfer"><span>Bank Transfer</span></label>
-                        <label class="method-label"><input type="radio" name="method" value="cheque"><span>Cheque</span></label>
                         <label class="method-label"><input type="radio" name="method" value="card"><span>Card</span></label>
                     </div>
                 </div>
 
                 <div class="form-group">
                     <label for="manualRefInput">Transaction / Reference / UTR No (Optional)</label>
-                    <input type="text" id="manualRefInput" name="reference_no" placeholder="e.g. UPI Txn ID or Cheque No.">
+                    <input type="text" id="manualRefInput" name="reference_no" placeholder="e.g. UPI Txn ID or Note">
                 </div>
 
-                <!-- WhatsApp OTP Verification Box -->
+                <!-- WhatsApp OTP & Master PIN Authorization Widget -->
                 <?php
-                $waCfg = WhatsAppService::getConfig();
-                $maskedList = [];
-                if ($waCfg['mobile_1'] !== '') $maskedList[] = WhatsAppService::maskPhone($waCfg['mobile_1']);
-                if ($waCfg['mobile_2'] !== '') $maskedList[] = WhatsAppService::maskPhone($waCfg['mobile_2']);
+                $otpSendFn = 'sendManualWhatsAppOtp';
+                include __DIR__ . '/../includes/partials/otp_auth_widget.php';
                 ?>
-                <div class="otp-auth-box">
-                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px;">
-                        <span style="font-weight: 700; font-size: 13px; color: var(--text);">WhatsApp OTP / Security PIN *</span>
-                        <button type="button" id="sendWaOtpBtn" onclick="sendManualWhatsAppOtp()" class="btn btn-sm btn-secondary">
-                            Send WhatsApp OTP
-                        </button>
-                    </div>
-
-                    <div class="muted" style="font-size: 12px; margin-bottom: 10px;">
-                        <?php if (!empty($maskedList)): ?>
-                            OTP will be sent to authorized numbers: <strong><?= e(implode(', ', $maskedList)) ?></strong>.
-                        <?php else: ?>
-                            WhatsApp numbers not configured. <a href="<?= url('public/settings.php') ?>" style="font-weight: 600;">Configure in Settings</a> or use Master PIN.
-                        <?php endif; ?>
-                    </div>
-
-                    <div id="waOtpStatusBox" style="display: none; font-size: 12px; font-weight: 600; padding: 8px 10px; border-radius: var(--radius); margin-bottom: 10px;"></div>
-
-                    <div style="position: relative;">
-                        <input type="text" name="secret_pin" id="secretPinInput" required placeholder="Enter 6-digit OTP or Master PIN" style="font-weight: 700; letter-spacing: 2px; padding-right: 38px;" autocomplete="off">
-                        <button type="button" onclick="togglePinVisibility()" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: var(--muted); padding: 4px;" title="Show / Hide PIN">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                        </button>
-                    </div>
-                </div>
 
                 <div class="action-group" style="margin-top: 18px;">
                     <button type="submit" name="redirect_action" value="print" class="btn" style="flex: 1;">
@@ -786,8 +758,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 </div>
 
                 <div class="form-group" style="margin-bottom: 0;">
-                    <label for="delManualPin">Security PIN *</label>
-                    <input type="password" id="delManualPin" name="secret_pin" required placeholder="Enter authorization PIN..." autocomplete="new-password">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                        <label for="delManualPin" style="margin-bottom:0;">Owner WhatsApp OTP *</label>
+                        <button type="button" id="delManualSendOtpBtn" class="btn btn-sm btn-secondary" onclick="sendDeleteManualOtp()">Send OTP</button>
+                    </div>
+                    <div id="delManualOtpStatus" style="display:none;font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px;margin-bottom:8px;"></div>
+                    <input type="text" id="delManualPin" name="secret_pin" required maxlength="6" pattern="\d{6}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" placeholder="6-digit Owner WhatsApp OTP" style="font-weight:700;letter-spacing:4px;text-align:center;" autocomplete="off">
                 </div>
             </div>
 
@@ -952,7 +928,6 @@ function onFeeCategoryChange(stage) {
     }
 }
 
-let manualOtpCooldown = null;
 function sendManualWhatsAppOtp() {
     const name = document.getElementById('studentNameInput').value.trim();
     const amount = parseFloat(document.getElementById('amountInput').value);
@@ -976,13 +951,17 @@ function sendManualWhatsAppOtp() {
     }
 
     const btn = document.getElementById('sendWaOtpBtn');
+    const lbl = document.getElementById('sendWaOtpLabel');
     const statusBox = document.getElementById('waOtpStatusBox');
+    const statusText = document.getElementById('waOtpStatusText');
+    const expPill = document.getElementById('waOtpExpiryPill');
     btn.disabled = true;
-    btn.innerText = 'Sending...';
-    statusBox.style.display = 'block';
+    lbl.textContent = 'Sending...';
+    statusBox.style.display = 'flex';
     statusBox.style.background = 'var(--primary-light)';
     statusBox.style.color = 'var(--primary-hover)';
-    statusBox.innerText = 'Sending WhatsApp OTP to authorized numbers...';
+    statusText.textContent = 'Sending WhatsApp OTP to authorized numbers...';
+    if (expPill) expPill.style.display = 'none';
 
     fetch('<?= url('api/send_payment_otp.php') ?>', {
         method: 'POST',
@@ -991,6 +970,7 @@ function sendManualWhatsAppOtp() {
             csrf_token: '<?= e(csrf_token()) ?>',
             context: 'manual_receipt',
             student_name: name,
+            student_mobile: (document.getElementById('studentMobileInput') ? document.getElementById('studentMobileInput').value : ''),
             amount: amount,
             stage_label: stageLabel,
             notes: particulars,
@@ -1003,41 +983,24 @@ function sendManualWhatsAppOtp() {
         if (data.success) {
             statusBox.style.background = 'var(--success-bg)';
             statusBox.style.color = '#166534';
-            statusBox.innerText = data.message;
-            document.getElementById('secretPinInput').focus();
-
-            let sec = 60;
-            if (manualOtpCooldown) clearInterval(manualOtpCooldown);
-            manualOtpCooldown = setInterval(() => {
-                sec--;
-                if (sec <= 0) {
-                    clearInterval(manualOtpCooldown);
-                    btn.disabled = false;
-                    btn.innerText = 'Resend OTP';
-                } else {
-                    btn.innerText = `Resend (${sec}s)`;
-                }
-            }, 1000);
+            statusText.textContent = data.message;
+            clearOtpBoxes();
+            startOtpTimers(60, 300);
         } else {
             statusBox.style.background = 'var(--danger-bg)';
             statusBox.style.color = '#991B1B';
-            statusBox.innerText = data.error || 'Failed to send OTP.';
+            statusText.textContent = data.error || 'Failed to send OTP.';
             btn.disabled = false;
-            btn.innerText = 'Send WhatsApp OTP';
+            lbl.textContent = 'Send WhatsApp OTP';
         }
     })
     .catch(() => {
         statusBox.style.background = 'var(--danger-bg)';
         statusBox.style.color = '#991B1B';
-        statusBox.innerText = 'Network error: Unable to connect to server.';
+        statusText.textContent = 'Network error: Unable to connect to server.';
         btn.disabled = false;
-        btn.innerText = 'Send WhatsApp OTP';
+        lbl.textContent = 'Send WhatsApp OTP';
     });
-}
-
-function togglePinVisibility() {
-    const p = document.getElementById('secretPinInput');
-    p.type = (p.type === 'password') ? 'text' : 'password';
 }
 
 function filterRecentReceipts() {
@@ -1072,12 +1035,71 @@ function validateManualReceipt() {
         document.getElementById('amountInput').focus();
         return false;
     }
-    if (!pin) {
-        alert('Please enter the Security PIN or WhatsApp OTP.');
-        document.getElementById('secretPinInput').focus();
+    syncAuthSecret();
+    const pin = document.getElementById('secretPinInput').value.trim();
+    if (!pin || pin.length < 6) {
+        alert('Please enter the 6-digit Owner WhatsApp OTP.');
+        focusAuthInput();
         return false;
     }
     return true;
+}
+
+function sendDeleteManualOtp() {
+    const btn = document.getElementById('delManualSendOtpBtn');
+    const status = document.getElementById('delManualOtpStatus');
+    const stName = document.getElementById('delStudentName').innerText || 'Student';
+    const amtStr = (document.getElementById('delAmount').innerText || '0').replace(/[^\d.]/g, '');
+    const amt = parseFloat(amtStr) || 1;
+    const rcpt = document.getElementById('delRcptNo').innerText || '';
+
+    btn.disabled = true;
+    btn.innerText = 'Sending...';
+    status.style.display = 'block';
+    status.style.background = 'var(--primary-light)';
+    status.style.color = 'var(--primary-hover)';
+    status.innerText = 'Sending delete authorization OTP to Owner WhatsApp...';
+
+    fetch('<?= url('api/send_payment_otp.php') ?>', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            csrf_token: '<?= e(csrf_token()) ?>',
+            context: 'delete_payment',
+            student_name: stName + (rcpt ? ' (Delete ' + rcpt + ')' : ''),
+            amount: amt,
+            stage_label: 'Delete Manual Receipt',
+            method: 'CANCEL'
+        })
+    })
+    .then(r => r.json())
+    .then(data => {
+        if (data.success) {
+            status.style.background = 'var(--success-bg)';
+            status.style.color = '#166534';
+            status.innerText = data.message;
+            document.getElementById('delManualPin').focus();
+            let sec = 60;
+            const t = setInterval(() => {
+                sec--;
+                if (sec <= 0) { clearInterval(t); btn.disabled = false; btn.innerText = 'Resend OTP'; }
+                else { btn.innerText = `Resend (${sec}s)`; }
+            }, 1000);
+        } else {
+            status.style.background = 'var(--danger-bg)';
+            status.style.color = '#991B1B';
+            status.innerText = data.error || 'Failed to send OTP.';
+            btn.disabled = false;
+            btn.innerText = 'Send OTP';
+        }
+    })
+    .catch(() => {
+        status.style.background = 'var(--danger-bg)';
+        status.style.color = '#991B1B';
+        status.innerText = 'Network error.';
+        btn.disabled = false;
+        btn.innerText = 'Send OTP';
+    });
 }
 
 function openDeleteModal(data) {

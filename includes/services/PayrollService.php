@@ -50,9 +50,11 @@ class PayrollService
         $paidLeaves = (float)$summary['paid_leave'];
         $holidaysCount = (int)$summary['holiday'];
 
-        // Loss of Pay Days = Unexcused Absents + (Half Days * 0.5)
+        // Loss of Pay Days = Unexcused Absents + (Half Days * 0.5 for full-day staff)
+        // Half-day staff already have their half-day salary configured as base_salary, so no extra 50% deduction.
         // Institute Holidays & Sundays have ZERO loss of pay!
-        $lossOfPayDays = $absentDays + ($halfDays * 0.5);
+        $isHalfDayStaff = (($staff['duty_type'] ?? 'full_day') === 'half_day');
+        $lossOfPayDays = $absentDays + ($isHalfDayStaff ? 0 : ($halfDays * 0.5));
         $lossOfPayAmount = round($lossOfPayDays * $dailyRate, 2);
 
         // Effective Payable Days = Total Days in month - Loss of Pay Days

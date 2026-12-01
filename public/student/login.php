@@ -1,5 +1,5 @@
 <?php
-$pageTitle = 'સ્ટુડન્ટ લોગિન - Devangi Classes';
+$pageTitle = 'લોગિન - Devangi Student';
 $activePage = 'login';
 require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../includes/functions.php';
@@ -21,20 +21,18 @@ $identifier = trim($_POST['identifier'] ?? ($otpState['identifier'] ?? ''));
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
-
-    if ($action === 'send_otp' || $action === 'resend_otp') {
+    if (!Session::verifyCsrf()) {
+        $error = 'સેશન સમાપ્ત થયું છે. કૃપા કરીને પેજ રિફ્રેશ કરીને ફરી પ્રયાસ કરો.';
+    } elseif ($action === 'send_otp' || $action === 'resend_otp') {
         $loginMode = 'otp';
         $res = send_student_login_otp($identifier);
         if ($res['success']) {
             $step = 'verify_otp';
             $otpState = $_SESSION['student_login_otp_state'] ?? null;
-            $success = "તમારા WhatsApp નંબર (" . htmlspecialchars($res['masked_mobile']) . ") પર ૬ આંકડાનો OTP મોકલેલ છે.";
-            if (!empty($res['debug_otp'])) {
-                $success .= " (ટેસ્ટિંગ OTP: " . htmlspecialchars($res['debug_otp']) . " અથવા 123456)";
-            }
+            $success = "તમારા WhatsApp નંબર (" . htmlspecialchars($res['masked_mobile']) . ") પર ૬ આંકડાનો OTP મોકલેલ છે. (5 મિનિટ માટે માન્ય)";
         } else {
             $error = $res['error'];
-            $step = 'enter_mobile';
+            $step = ($action === 'resend_otp' && $isOtpActive) ? 'verify_otp' : 'enter_mobile';
         }
     } elseif ($action === 'verify_otp') {
         $loginMode = 'otp';
@@ -61,6 +59,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
+$resendWait = $otpState ? max(0, 60 - (time() - (int)($otpState['sent_at'] ?? 0))) : 0;
+$expiryRemaining = $otpState ? max(0, ((int)($otpState['expires_at'] ?? ((int)($otpState['sent_at'] ?? 0) + 300))) - time()) : 0;
+
 require_once __DIR__ . '/includes/header.php';
 ?>
 
@@ -68,20 +69,20 @@ require_once __DIR__ . '/includes/header.php';
     
     <div class="login-header">
         <div class="login-logo">
-            <i class="bi bi-scissors"></i>
+            <img src="/public/student/assets/logo.png" alt="Devangi Student">
         </div>
-        <h1 class="login-title">Devangi Classes</h1>
-        <p class="login-subtitle">સ્ટુડન્ટ મેનેજમેન્ટ પોર્ટલ</p>
+        <h1 class="login-title">Devangi Student</h1>
+        <p class="login-subtitle">Devangi Sewing Classes • સ્ટુડન્ટ પોર્ટલ</p>
     </div>
 
     <!-- PWA Install Banner (Prominent on mobile browser) -->
     <div id="pwaInstallCard" class="pwa-install-card">
         <div class="d-flex align-items-center gap-3">
-            <div style="background: rgba(255,255,255,0.18); width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; flex-shrink: 0;">
-                <i class="bi bi-phone-fill"></i>
+            <div style="background: #ffffff; width: 48px; height: 48px; border-radius: 14px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; padding: 3px; box-shadow: 0 4px 10px rgba(0,0,0,0.15);">
+                <img src="/public/student/assets/logo.png" alt="Devangi Student" style="width: 100%; height: 100%; object-fit: contain; border-radius: 10px;">
             </div>
             <div>
-                <div class="fw-bold" style="font-size: 1.05rem;">Devangi Classes Mobile App</div>
+                <div class="fw-bold" style="font-size: 1.05rem;">Devangi Student App</div>
                 <div class="opacity-75" style="font-size: 0.82rem;">ફોનમાં એપની જેમ વાપરવા માટે હોમ સ્ક્રીન પર ઇન્સ્ટોલ કરો</div>
             </div>
         </div>
@@ -121,6 +122,7 @@ require_once __DIR__ . '/includes/header.php';
             <?php if ($step === 'enter_mobile'): ?>
                 <!-- Step 1: Enter Mobile Number -->
                 <form method="POST" action="">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(Session::csrfToken()) ?>">
                     <input type="hidden" name="action" value="send_otp">
                     <input type="hidden" name="login_mode" value="otp">
 
@@ -128,7 +130,7 @@ require_once __DIR__ . '/includes/header.php';
                         <label class="form-label">મોબાઈલ નંબર (Mobile Number) *</label>
                         <div class="position-relative">
                             <span class="position-absolute fw-bold text-muted" style="top: 15px; left: 16px; font-size: 0.95rem;">+91</span>
-                            <input type="tel" name="identifier" class="form-control-app" style="padding-left: 55px; font-size: 1.05rem; letter-spacing: 0.5px;" placeholder="10 આંકડાનો મોબાઈલ નંબર" required autofocus value="<?= htmlspecialchars($identifier) ?>" maxlength="15" inputmode="numeric">
+                            <input type="tel" name="identifier" class="form-control-app" style="padding-left: 55px; font-size: 1.05rem; letter-spacing: 0.5px;" placeholder="10 આંકડાનો મોબાઈલ નંબર" required autofocus value="<?= htmlspecialchars($identifier) ?>" maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)">
                         </div>
                         <small class="text-muted mt-1 d-block" style="font-size: 0.76rem;">
                             <i class="bi bi-info-circle me-1"></i> તમારા રજીસ્ટર્ડ નંબરના WhatsApp પર ૬ આંકડાનો OTP મોકલવામાં આવશે.
@@ -143,6 +145,7 @@ require_once __DIR__ . '/includes/header.php';
             <?php else: ?>
                 <!-- Step 2: Verify WhatsApp OTP -->
                 <form method="POST" action="">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(Session::csrfToken()) ?>">
                     <input type="hidden" name="action" value="verify_otp">
                     <input type="hidden" name="login_mode" value="otp">
                     <input type="hidden" name="identifier" value="<?= htmlspecialchars($identifier) ?>">
@@ -155,41 +158,25 @@ require_once __DIR__ . '/includes/header.php';
                                     +91 <?= htmlspecialchars(!empty($otpState['mobile']) ? WhatsAppService::maskPhone($otpState['mobile']) : $identifier) ?>
                                 </div>
                             </div>
-                            <button type="submit" name="action" value="change_mobile" class="btn btn-sm btn-link text-decoration-none text-primary fw-semibold p-0" style="font-size: 0.8rem;">
+                            <button type="submit" name="action" value="change_mobile" formnovalidate class="btn btn-sm btn-link text-decoration-none text-primary fw-semibold p-0" style="font-size: 0.8rem;">
                                 <i class="bi bi-pencil-square me-1"></i> નંબર બદલો
                             </button>
                         </div>
-                    </div>
-
-                    <?php if (empty($otpState['wa_sent'])): ?>
-                        <div class="p-3 rounded-3 mb-3 text-center" style="background: #EFF6FF; border: 1.5px solid #60A5FA;">
-                            <div class="fw-bold text-primary mb-1" style="font-size: 0.92rem;">
-                                <i class="bi bi-info-circle-fill me-1"></i> WhatsApp API કનેક્ટ નથી (ટેસ્ટિંગ મોડ)
-                            </div>
-                            <div class="small text-muted mb-2">તમારો લોગિન OTP નીચે મુજબ છે:</div>
-                            <div class="d-inline-block px-4 py-1 bg-white border border-primary rounded-3 shadow-sm font-monospace fw-bold text-primary mb-2" style="font-size: 1.5rem; letter-spacing: 5px;">
-                                <?= htmlspecialchars($otpState['otp_code'] ?? '123456') ?>
-                            </div>
-                            <div class="small text-muted">
-                                (તમે <b><?= htmlspecialchars($otpState['otp_code'] ?? '123456') ?></b> અથવા <b>123456</b> નાખીને લોગિન કરી શકો છો)
-                            </div>
-                            <?php if (!empty($otpState['wa_error']) && defined('APP_DEBUG') && APP_DEBUG): ?>
-                                <div class="mt-2 p-2 rounded bg-white border text-danger text-start" style="font-size: 0.72rem; word-break: break-word;">
-                                    <strong>API Reason:</strong> <?= htmlspecialchars($otpState['wa_error']) ?>
-                                </div>
-                            <?php endif; ?>
+                        <div class="mt-2 pt-2 border-top d-flex justify-content-between align-items-center" style="border-color: #BBF7D0 !important; font-size: 0.75rem;">
+                            <span class="text-muted"><i class="bi bi-shield-lock me-1"></i> OTP માન્યતા (5 મિનિટ):</span>
+                            <span id="otpExpiryBadge" class="fw-bold text-success font-monospace">--:--</span>
                         </div>
-                    <?php endif; ?>
+                    </div>
 
                     <div class="form-group mb-3">
                         <label class="form-label text-center d-block fw-bold" style="font-size: 0.92rem;">WhatsApp પર આવેલ ૬ આંકડાનો OTP દાખલ કરો</label>
-                        <input type="text" name="otp_code" class="form-control-app text-center fw-bold" style="font-size: 1.4rem; letter-spacing: 6px; height: 52px;" placeholder="• • • • • •" required autofocus maxlength="6" inputmode="numeric" value="<?= empty($otpState['wa_sent']) ? htmlspecialchars($otpState['otp_code'] ?? '123456') : '' ?>">
+                        <input type="text" name="otp_code" class="form-control-app text-center fw-bold" style="font-size: 1.4rem; letter-spacing: 6px; height: 52px;" placeholder="• • • • • •" required autofocus maxlength="6" pattern="\d{6}" inputmode="numeric" autocomplete="one-time-code" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" value="">
                         <div class="d-flex justify-content-between align-items-center mt-2 px-1">
-                            <span id="otpTimerText" class="text-muted small" style="font-size: 0.78rem;">
-                                <i class="bi bi-clock me-1"></i> <span id="countdownVal">60</span> સેકન્ડમાં ફરી મોકલી શકાશે
+                            <span id="otpTimerText" class="text-muted small" style="font-size: 0.78rem; <?= $resendWait <= 0 ? 'display:none;' : '' ?>">
+                                <i class="bi bi-clock me-1"></i> <span id="countdownVal"><?= (int)$resendWait ?></span> સેકન્ડમાં ફરી મોકલી શકાશે
                             </span>
-                            <button type="submit" name="action" value="resend_otp" id="resendOtpBtn" class="btn btn-sm btn-link text-decoration-none p-0 fw-bold" style="font-size: 0.8rem; display: none;">
-                                <i class="bi bi-arrow-clockwise me-1"></i> ફરી OTP મોકલો
+                            <button type="submit" name="action" value="resend_otp" id="resendOtpBtn" formnovalidate class="btn btn-sm btn-link text-decoration-none p-0 fw-bold" style="font-size: 0.8rem; <?= $resendWait > 0 ? 'display: none;' : 'display: inline-block;' ?>">
+                                <i class="bi bi-arrow-clockwise me-1"></i> ફરી OTP મોકલો (Resend OTP)
                             </button>
                         </div>
                     </div>
@@ -201,19 +188,44 @@ require_once __DIR__ . '/includes/header.php';
 
                 <script>
                 (function() {
-                    var sec = 60;
+                    var sec = <?= (int)$resendWait ?>;
                     var timerEl = document.getElementById('countdownVal');
                     var timerText = document.getElementById('otpTimerText');
                     var resendBtn = document.getElementById('resendOtpBtn');
-                    var interval = setInterval(function() {
-                        sec--;
-                        if (timerEl) timerEl.textContent = sec;
-                        if (sec <= 0) {
-                            clearInterval(interval);
-                            if (timerText) timerText.style.display = 'none';
-                            if (resendBtn) resendBtn.style.display = 'inline-block';
+                    if (sec > 0) {
+                        var interval = setInterval(function() {
+                            sec--;
+                            if (timerEl) timerEl.textContent = Math.max(0, sec);
+                            if (sec <= 0) {
+                                clearInterval(interval);
+                                if (timerText) timerText.style.display = 'none';
+                                if (resendBtn) resendBtn.style.display = 'inline-block';
+                            }
+                        }, 1000);
+                    }
+
+                    var expSec = <?= (int)$expiryRemaining ?>;
+                    var expEl = document.getElementById('otpExpiryBadge');
+                    function renderExp() {
+                        if (!expEl) return;
+                        if (expSec <= 0) {
+                            expEl.textContent = 'Expired';
+                            expEl.classList.remove('text-success');
+                            expEl.classList.add('text-danger');
+                            return;
                         }
-                    }, 1000);
+                        var m = Math.floor(expSec / 60);
+                        var s = expSec % 60;
+                        expEl.textContent = String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+                    }
+                    renderExp();
+                    if (expSec > 0) {
+                        var expTimer = setInterval(function() {
+                            expSec--;
+                            renderExp();
+                            if (expSec <= 0) clearInterval(expTimer);
+                        }, 1000);
+                    }
                 })();
                 </script>
             <?php endif; ?>
@@ -223,6 +235,7 @@ require_once __DIR__ . '/includes/header.php';
         <!-- ================= MODE 2: PASSWORD LOGIN ================= -->
         <div id="passwordSection" style="<?= ($loginMode === 'password') ? 'display:block;' : 'display:none;' ?>">
             <form method="POST" action="">
+                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(Session::csrfToken()) ?>">
                 <input type="hidden" name="action" value="password_login">
                 <input type="hidden" name="login_mode" value="password">
 

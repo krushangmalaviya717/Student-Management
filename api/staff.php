@@ -5,7 +5,7 @@
 require_once __DIR__ . '/ApiAuth.php';
 require_once __DIR__ . '/../includes/services/StaffService.php';
 
-$user = ApiAuth::requireAuth();
+$user = ApiAuth::requirePermission('staff.view');
 $method = $_SERVER['REQUEST_METHOD'];
 
 try {

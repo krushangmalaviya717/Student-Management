@@ -4,17 +4,20 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/services/StaffService.php';
 require_once __DIR__ . '/../includes/services/BatchService.php';
 require_once __DIR__ . '/../includes/services/ExportService.php';
+require_once __DIR__ . '/../includes/services/PunchKioskService.php';
 require_once __DIR__ . '/../includes/components/kpi_card.php';
 
-// Only Admin or Super Admin can manage staff
-require_admin();
+// Require staff.view to view directory; staff.manage for mutations
+require_permission('staff.view');
 
 $user = current_user();
+$canManageStaff = has_permission('staff.manage');
 $error = null;
 
 // Handle POST actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
+    require_permission('staff.manage');
     $action = $_POST['action'] ?? '';
 
     try {
@@ -42,6 +45,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             StaffService::deleteStaff($id, (int)$user['id']);
             flash('success', 'Staff record deleted successfully.');
             redirect('public/staff.php');
+
+        } elseif ($action === 'reset_punch_device') {
+            $id = (int)($_POST['id'] ?? 0);
+            PunchKioskService::resetDeviceToken($id, (int)$user['id']);
+            flash('success', 'Staff punch phone device lock reset. They can now bind a new phone.');
+            redirect('public/staff.php');
         }
     } catch (Throwable $e) {
         $error = $e->getMessage();
@@ -60,10 +69,13 @@ $filterStatus = ($statusFilter === 'all') ? null : $statusFilter;
 $staffList = StaffService::getAllStaff($filterStatus, $batchFilter, $searchTerm);
 $allBatches = BatchService::getAllBatches(false);
 $kpis = StaffService::getKPIs();
+$assignableRoles = is_super_admin()
+    ? db()->query("SELECT id, name, display_name FROM roles WHERE name != 'super_admin' AND admin_panel_access = 1 ORDER BY is_system DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC)
+    : [];
 
 // Excel/CSV Export
 if (($_GET['export'] ?? '') === 'excel') {
-    $headers = ['ID', 'Staff Name', 'Designation', 'Specialization', 'Phone', 'Email', 'Assigned Batches', 'Joining Date', 'Salary', 'Salary Type', 'Status', 'Has Login'];
+    $headers = ['ID', 'Staff Name', 'Designation', 'Specialization', 'Phone', 'Email', 'Assigned Batches', 'Joining Date', 'Salary', 'Salary Type', 'Duty Type', 'Shift In', 'Shift Out', 'Status', 'Has Login'];
     $rows = [];
     foreach ($staffList as $st) {
         $rows[] = [
@@ -77,8 +89,11 @@ if (($_GET['export'] ?? '') === 'excel') {
             $st['joining_date'] ? date('d-m-Y', strtotime($st['joining_date'])) : '-',
             $st['salary'] > 0 ? 'Rs. ' . number_format($st['salary'], 2) : '0.00',
             ucfirst($st['salary_type']),
+            ($st['duty_type'] ?? 'full_day') === 'half_day' ? 'Half Day' : 'Full Day',
+            !empty($st['shift_in_time']) ? substr($st['shift_in_time'], 0, 5) : '-',
+            !empty($st['shift_out_time']) ? substr($st['shift_out_time'], 0, 5) : '-',
             ucfirst($st['status']),
-            !empty($st['user_id']) ? 'Yes (' . $st['user_email'] . ')' : 'No'
+            !empty($st['user_id']) ? 'Yes (' . ($st['user_email'] ?: $st['phone']) . ')' : 'No'
         ];
     }
     ExportService::downloadCsv('Staff_List_' . date('Y-m-d') . '.csv', $headers, $rows);
@@ -212,6 +227,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
         Payroll &amp; Salary
     </a>
+    <a href="<?= url('public/attendance_kiosk.php') ?>" class="tab-underline-btn" style="text-decoration: none;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M18 18h3v3h-3z"/></svg>
+        Attendance Kiosk (QR)
+    </a>
 </div>
 
 <?php if ($error): ?>
@@ -233,7 +252,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
     <form method="get" action="" class="filter-form">
         <div style="flex: 2 1 240px;">
             <label for="staff_search">Search</label>
-            <input type="text" id="staff_search" name="search" value="<?= e($searchTerm) ?>" placeholder="Search by name, mobile, email, or designation...">
+            <input type="text" id="staff_search" name="search" data-live-search autocomplete="off" value="<?= e($searchTerm) ?>" placeholder="Search by name, mobile, email, or designation...">
         </div>
         <div>
             <label for="staff_status">Status</label>
@@ -264,7 +283,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 </div>
 
 <!-- Staff Directory Table Card -->
-<div class="card">
+<div class="card" id="liveSearchResults">
     <div class="card-header-bar">
         <div>
             <h2>Staff Directory</h2>
@@ -365,9 +384,19 @@ require_once __DIR__ . '/../includes/layout_header.php';
                                     </div>
                                     <div style="font-size: 11.5px; color: var(--muted);">
                                         / <?= e(str_replace('_', ' ', $st['salary_type'])) ?>
+                                        <?php if (($st['duty_type'] ?? 'full_day') === 'half_day'): ?>
+                                            &middot; <span style="color: #92400E; font-weight: 600;">Half Day</span>
+                                        <?php endif; ?>
                                     </div>
                                 <?php else: ?>
                                     <span class="muted">—</span>
+                                <?php endif; ?>
+                                <?php if (!empty($st['shift_in_time']) || !empty($st['shift_out_time'])): ?>
+                                    <div style="font-size: 11px; color: var(--primary); margin-top: 2px;">
+                                        <?= !empty($st['shift_in_time']) ? date('h:i A', strtotime($st['shift_in_time'])) : '--' ?>
+                                        –
+                                        <?= !empty($st['shift_out_time']) ? date('h:i A', strtotime($st['shift_out_time'])) : '--' ?>
+                                    </div>
                                 <?php endif; ?>
                             </td>
                             <td>
@@ -396,6 +425,15 @@ require_once __DIR__ . '/../includes/layout_header.php';
                                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
                                         Edit
                                     </button>
+
+                                    <?php if (!empty($st['punch_device_token'])): ?>
+                                    <form method="post" style="display: inline; margin: 0;" onsubmit="return confirm('Reset locked phone for this staff member?');">
+                                        <?= csrf_field() ?>
+                                        <input type="hidden" name="action" value="reset_punch_device">
+                                        <input type="hidden" name="id" value="<?= $st['id'] ?>">
+                                        <button type="submit" class="btn btn-sm btn-secondary" title="Reset Punch Phone Device Lock">Unlock Phone</button>
+                                    </form>
+                                    <?php endif; ?>
 
                                     <form method="post" style="display: inline; margin: 0;" onsubmit="return confirm('Change active status for this staff member?');">
                                         <?= csrf_field() ?>
@@ -447,8 +485,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         <input type="text" name="name" required placeholder="e.g. Meenaben Patel">
                     </div>
                     <div class="form-group">
-                        <label>Mobile Number *</label>
-                        <input type="tel" name="phone" required placeholder="e.g. 9876543210">
+                        <label>Mobile Number * <small class="muted">(Admin Login)</small></label>
+                        <input type="tel" name="phone" required maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" placeholder="e.g. 9876543210">
+                    </div>
+                    <div class="form-group">
+                        <label>Email Address <small class="muted">(Admin Login)</small></label>
+                        <input type="email" name="email" id="add_email" placeholder="staff@example.com">
                     </div>
                     <div class="form-group">
                         <label>Designation / Role *</label>
@@ -460,7 +502,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             <option value="Admin Staff">Admin Staff</option>
                         </select>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group col-full">
                         <label>Specialization / Skills</label>
                         <input type="text" name="specialization" placeholder="e.g. Designer Blouse, Kurti, Machine Work">
                     </div>
@@ -480,8 +522,11 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Salary Amount (₹)</label>
-                        <input type="number" step="0.01" name="salary" placeholder="e.g. 12000">
+                        <label>Duty / Shift Type</label>
+                        <select name="duty_type" id="add_duty_type" onchange="toggleHalfDaySalaryHint('add')">
+                            <option value="full_day">Full Day</option>
+                            <option value="half_day">Half Day</option>
+                        </select>
                     </div>
                     <div class="form-group">
                         <label>Salary Type</label>
@@ -490,6 +535,25 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             <option value="per_day">Per Day</option>
                             <option value="per_hour">Per Hour</option>
                         </select>
+                    </div>
+                    <div class="form-group col-full">
+                        <label>Salary Amount (₹)</label>
+                        <input type="number" step="1" name="salary" placeholder="e.g. 12000">
+                        <small id="add_halfday_hint" class="muted" style="display: none; margin-top: 4px; color: #92400E;">
+                            Half-Day Staff: Enter their actual half-day salary here (full credit on scheduled half-day attendance).
+                        </small>
+                    </div>
+                    <div class="form-group">
+                        <label>Shift In Time</label>
+                        <input type="time" name="shift_in_time" id="add_shift_in_time">
+                    </div>
+                    <div class="form-group">
+                        <label>Shift Out Time</label>
+                        <input type="time" name="shift_out_time" id="add_shift_out_time">
+                    </div>
+                    <div class="form-group col-full">
+                        <label>Attendance Punch PIN <small class="muted">(4-6 digits; blank = last 4 digits of mobile)</small></label>
+                        <input type="text" name="punch_pin" id="add_punch_pin" maxlength="6" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" placeholder="e.g. 1234 (optional)">
                     </div>
                 </div>
 
@@ -509,7 +573,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <div class="row">
                     <div class="form-group">
                         <label>Emergency Contact</label>
-                        <input type="tel" name="emergency_contact" placeholder="Relative or alternate phone">
+                        <input type="tel" name="emergency_contact" maxlength="10" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" placeholder="Relative or alternate phone">
                     </div>
                     <div class="form-group">
                         <label>Residential Address</label>
@@ -524,21 +588,27 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <div class="staff-login-panel">
                     <label class="checkbox-label" for="add_create_login" style="color: var(--primary-hover);">
                         <input type="checkbox" name="create_login" id="add_create_login" value="1" onchange="toggleAddLoginFields(this.checked)">
-                        <span>Create System Login Access</span>
+                        <span>Create System Login Access (Login via Staff Mobile / Email)</span>
                     </label>
                     <div id="add_login_fields" style="display: none; margin-top: 12px;">
                         <div class="row">
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label>Login Email *</label>
-                                <input type="email" name="email" id="add_email" placeholder="staff@example.com">
-                            </div>
-                            <div class="form-group" style="margin-bottom: 0;">
                                 <label>Password *</label>
-                                <input type="password" name="password" id="add_password" placeholder="Minimum 6 characters" minlength="6">
+                                <input type="password" name="password" id="add_password" placeholder="Min 8 chars, letters + numbers" minlength="8" maxlength="128">
                             </div>
+                            <?php if (!empty($assignableRoles)): ?>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Access Role *</label>
+                                <select name="role_id" id="add_role_id">
+                                    <?php foreach ($assignableRoles as $ar): ?>
+                                        <option value="<?= (int)$ar['id'] ?>" <?= $ar['name'] === 'staff' ? 'selected' : '' ?>><?= e($ar['display_name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <?php endif; ?>
                         </div>
                         <small class="muted" style="display: block; margin-top: 6px;">
-                            Grants staff portal access to view assigned batches and student records.
+                            Staff can sign in to the Admin Panel using their Mobile Number or Email entered above + Password. Password reset OTPs always go to Owner WhatsApp.
                         </small>
                     </div>
                 </div>
@@ -572,8 +642,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         <input type="text" name="name" id="edit_name" required>
                     </div>
                     <div class="form-group">
-                        <label>Mobile Number *</label>
-                        <input type="tel" name="phone" id="edit_phone" required>
+                        <label>Mobile Number * <small class="muted">(Admin Login)</small></label>
+                        <input type="tel" name="phone" id="edit_phone" required maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)">
+                    </div>
+                    <div class="form-group">
+                        <label>Email Address <small class="muted">(Admin Login)</small></label>
+                        <input type="email" name="email" id="edit_email" placeholder="staff@example.com">
                     </div>
                     <div class="form-group">
                         <label>Designation / Role *</label>
@@ -585,7 +659,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             <option value="Admin Staff">Admin Staff</option>
                         </select>
                     </div>
-                    <div class="form-group">
+                    <div class="form-group col-full">
                         <label>Specialization / Skills</label>
                         <input type="text" name="specialization" id="edit_specialization">
                     </div>
@@ -605,8 +679,11 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         </select>
                     </div>
                     <div class="form-group">
-                        <label>Salary Amount (₹)</label>
-                        <input type="number" step="0.01" name="salary" id="edit_salary">
+                        <label>Duty / Shift Type</label>
+                        <select name="duty_type" id="edit_duty_type" onchange="toggleHalfDaySalaryHint('edit')">
+                            <option value="full_day">Full Day</option>
+                            <option value="half_day">Half Day</option>
+                        </select>
                     </div>
                     <div class="form-group">
                         <label>Salary Type</label>
@@ -615,6 +692,25 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             <option value="per_day">Per Day</option>
                             <option value="per_hour">Per Hour</option>
                         </select>
+                    </div>
+                    <div class="form-group col-full">
+                        <label>Salary Amount (₹)</label>
+                        <input type="number" step="1" name="salary" id="edit_salary">
+                        <small id="edit_halfday_hint" class="muted" style="display: none; margin-top: 4px; color: #92400E;">
+                            Half-Day Staff: Enter their actual half-day salary here (full credit on scheduled half-day attendance).
+                        </small>
+                    </div>
+                    <div class="form-group">
+                        <label>Shift In Time</label>
+                        <input type="time" name="shift_in_time" id="edit_shift_in_time">
+                    </div>
+                    <div class="form-group">
+                        <label>Shift Out Time</label>
+                        <input type="time" name="shift_out_time" id="edit_shift_out_time">
+                    </div>
+                    <div class="form-group col-full">
+                        <label>Attendance Punch PIN <small class="muted">(4-6 digits; blank = last 4 digits of mobile)</small></label>
+                        <input type="text" name="punch_pin" id="edit_punch_pin" maxlength="6" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" placeholder="e.g. 1234 (optional)">
                     </div>
                 </div>
 
@@ -649,19 +745,28 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <div class="staff-login-panel">
                     <label class="checkbox-label" for="edit_create_login" style="color: var(--primary-hover);">
                         <input type="checkbox" name="create_login" id="edit_create_login" value="1" onchange="toggleEditLoginFields(this.checked)">
-                        <span>System Login Access</span>
+                        <span>System Login Access (Mobile / Email)</span>
                     </label>
                     <div id="edit_login_fields" style="margin-top: 12px;">
                         <div class="row">
                             <div class="form-group" style="margin-bottom: 0;">
-                                <label>Login Email</label>
-                                <input type="email" name="email" id="edit_email">
-                            </div>
-                            <div class="form-group" style="margin-bottom: 0;">
                                 <label>New Password (optional)</label>
-                                <input type="password" name="password" id="edit_password" placeholder="Leave blank to keep existing" minlength="6">
+                                <input type="password" name="password" id="edit_password" placeholder="Leave blank to keep existing" minlength="8" maxlength="128">
                             </div>
+                            <?php if (!empty($assignableRoles)): ?>
+                            <div class="form-group" style="margin-bottom: 0;">
+                                <label>Access Role</label>
+                                <select name="role_id" id="edit_role_id">
+                                    <?php foreach ($assignableRoles as $ar): ?>
+                                        <option value="<?= (int)$ar['id'] ?>"><?= e($ar['display_name']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <?php endif; ?>
                         </div>
+                        <small class="muted" style="display: block; margin-top: 6px;">
+                            Staff can sign in to the Admin Panel using their Mobile Number or Email above + Password.
+                        </small>
                     </div>
                 </div>
             </div>
@@ -701,13 +806,10 @@ function closeAddModal() {
 function toggleAddLoginFields(isChecked) {
     var f = document.getElementById('add_login_fields');
     f.style.display = isChecked ? 'block' : 'none';
-    var emailInput = document.getElementById('add_email');
     var passInput = document.getElementById('add_password');
     if (isChecked) {
-        emailInput.setAttribute('required', 'required');
         passInput.setAttribute('required', 'required');
     } else {
-        emailInput.removeAttribute('required');
         passInput.removeAttribute('required');
     }
 }
@@ -734,6 +836,14 @@ function matchDesignationValue(selectEl, rawVal) {
     selectEl.value = rawVal;
 }
 
+function toggleHalfDaySalaryHint(prefix) {
+    var sel = document.getElementById(prefix + '_duty_type');
+    var hint = document.getElementById(prefix + '_halfday_hint');
+    if (sel && hint) {
+        hint.style.display = (sel.value === 'half_day') ? 'block' : 'none';
+    }
+}
+
 function openEditModal(st) {
     document.getElementById('edit_id').value = st.id;
     document.getElementById('edit_name').value = st.name || '';
@@ -744,11 +854,20 @@ function openEditModal(st) {
     document.getElementById('edit_status').value = st.status || 'active';
     document.getElementById('edit_salary').value = st.salary ? parseFloat(st.salary) : '';
     document.getElementById('edit_salary_type').value = st.salary_type || 'monthly';
+    document.getElementById('edit_duty_type').value = st.duty_type || 'full_day';
+    toggleHalfDaySalaryHint('edit');
+    document.getElementById('edit_shift_in_time').value = st.shift_in_time ? String(st.shift_in_time).substring(0, 5) : '';
+    document.getElementById('edit_shift_out_time').value = st.shift_out_time ? String(st.shift_out_time).substring(0, 5) : '';
+    document.getElementById('edit_punch_pin').value = st.punch_pin || '';
     document.getElementById('edit_emergency_contact').value = st.emergency_contact || '';
     document.getElementById('edit_address').value = st.address || '';
     document.getElementById('edit_notes').value = st.notes || '';
     document.getElementById('edit_email').value = st.email || st.user_email || '';
     document.getElementById('edit_password').value = '';
+    var editRoleEl = document.getElementById('edit_role_id');
+    if (editRoleEl && st.user_role_id) {
+        editRoleEl.value = st.user_role_id;
+    }
 
     var assignedIds = [];
     if (st.batches && Array.isArray(st.batches)) {
@@ -797,6 +916,14 @@ function openViewModal(st) {
         ? '₹' + parseFloat(st.salary).toLocaleString('en-IN') + ' / ' + escapeHtml((st.salary_type || '').replace(/_/g, ' '))
         : '—';
 
+    var dutyLabel = (st.duty_type === 'half_day')
+        ? '<span class="badge" style="background:#FEF3C7; color:#92400E;">Half Day</span>'
+        : '<span class="badge badge-gray">Full Day</span>';
+
+    var shiftHtml = (st.shift_in_time || st.shift_out_time)
+        ? escapeHtml((st.shift_in_time ? String(st.shift_in_time).substring(0, 5) : '--') + ' – ' + (st.shift_out_time ? String(st.shift_out_time).substring(0, 5) : '--'))
+        : '—';
+
     var content =
         '<div style="text-align: center; margin-bottom: 18px;">' +
             '<div class="staff-avatar" style="width: 56px; height: 56px; font-size: 20px; margin: 0 auto 10px;">' +
@@ -804,7 +931,7 @@ function openViewModal(st) {
             '</div>' +
             '<h2 style="margin: 0; font-size: 18px; font-weight: 700; color: var(--text);">' + escapeHtml(st.name) + '</h2>' +
             '<div style="font-size: 13.5px; color: var(--primary); font-weight: 600; margin-top: 3px;">' + escapeHtml(st.designation) + '</div>' +
-            '<div style="margin-top: 8px;">' + statusHtml + '</div>' +
+            '<div style="margin-top: 8px;">' + statusHtml + ' ' + dutyLabel + '</div>' +
         '</div>' +
         '<div style="border-top: 1px solid var(--border); padding-top: 16px;">' +
             '<div class="profile-kv-grid">' +
@@ -822,6 +949,9 @@ function openViewModal(st) {
 
                 '<strong style="color: var(--muted);">Salary</strong>' +
                 '<div><strong>' + salaryHtml + '</strong></div>' +
+
+                '<strong style="color: var(--muted);">Duty &amp; Shift Time</strong>' +
+                '<div>' + dutyLabel + ' <span style="margin-left:6px; font-weight:600;">' + shiftHtml + '</span></div>' +
 
                 '<strong style="color: var(--muted);">System Login</strong>' +
                 '<div>' + loginStatusHtml + '</div>' +

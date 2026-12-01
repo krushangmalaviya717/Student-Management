@@ -7,6 +7,7 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../functions.php';
 require_once __DIR__ . '/../auth.php';
 require_once __DIR__ . '/ExportService.php';
+require_once __DIR__ . '/CoursePlanService.php';
 
 class StudentService
 {
@@ -46,10 +47,11 @@ class StudentService
 
         if ($batchId !== '' && $batchId !== null) {
             if ($status === 'all') {
-                $where .= " AND COALESCE(s.joined_batch_id, s.preferred_batch_id) = ?";
+                $where .= " AND (COALESCE(s.joined_batch_id, s.preferred_batch_id) = ? OR (s.is_double_batch = 1 AND s.secondary_batch_id = ?))";
             } else {
-                $where .= " AND s.joined_batch_id = ?";
+                $where .= " AND (s.joined_batch_id = ? OR (s.is_double_batch = 1 AND s.secondary_batch_id = ?))";
             }
+            $params[] = (int)$batchId;
             $params[] = (int)$batchId;
         }
 
@@ -83,10 +85,12 @@ class StudentService
         $sql = "SELECT s.*, 
                        jb.name AS joined_batch_name, 
                        pb.name AS preferred_batch_name,
+                       sb.name AS secondary_batch_name,
                        COALESCE(jb.name, pb.name) AS batch_name 
                 FROM students s
                 LEFT JOIN batches jb ON jb.id = s.joined_batch_id
-                LEFT JOIN batches pb ON pb.id = s.preferred_batch_id"
+                LEFT JOIN batches pb ON pb.id = s.preferred_batch_id
+                LEFT JOIN batches sb ON sb.id = s.secondary_batch_id"
                 . $where
                 . " ORDER BY s.created_at DESC LIMIT {$limit} OFFSET {$offset}";
 
@@ -191,13 +195,14 @@ class StudentService
     }
 
     /**
-     * Pause / Hold course for a student
+     * Pause / Hold course for a student (Batch-wise, Sundays excluded)
      * Rule: The day the student informs/calls is counted as used.
      * The pause takes effect from NEXT day (inform_date + 1 day).
-     * Days remaining from effective_stop_date to final_expiry_date are banked.
+     * Batches remaining from effective_stop_date to final_expiry_date are banked.
      */
-    public static function pauseCourse(int $id, string $informDate, ?string $readyAfterDate, ?string $reason, int $userId): array
+    public static function pauseCourse(int $id, string $informDate, ?string $readyAfterDate, ?string $reason, int $userId, ?int $bankedBatchesOverride = null): array
     {
+        CoursePlanService::ensureSchema();
         $student = self::getStudentById($id);
         if (!$student) {
             throw new RuntimeException('Student not found.');
@@ -219,13 +224,11 @@ class StudentService
         // Effective stop date is next day of inform date
         $stopDate = date('Y-m-d', strtotime($informDate . ' + 1 day'));
 
-        $stopDt = new DateTime($stopDate);
-        $expDt = new DateTime($expiryDate);
-
-        if ($stopDt > $expDt) {
-            $remainingDays = 0;
+        if ($bankedBatchesOverride !== null) {
+            $bankedBatches = max(0, $bankedBatchesOverride);
         } else {
-            $remainingDays = $stopDt->diff($expDt)->days + 1;
+            $est = CoursePlanService::getRemainingBatchesEstimate($student, $stopDate);
+            $bankedBatches = (int)$est['remaining_batches'];
         }
 
         $readyDate = !empty($readyAfterDate) ? $readyAfterDate : null;
@@ -239,6 +242,7 @@ class StudentService
                     is_paused = 1,
                     paused_at = ?,
                     paused_remaining_days = ?,
+                    paused_remaining_batches = ?,
                     resume_ready_date = ?,
                     pause_reason = ?,
                     status = 'paused',
@@ -248,7 +252,8 @@ class StudentService
             );
             $stmt->execute([
                 $stopDate,
-                $remainingDays,
+                $bankedBatches,
+                $bankedBatches,
                 $readyDate,
                 $reasonText ?: 'Student requested course pause',
                 $id
@@ -261,21 +266,22 @@ class StudentService
             )->execute([
                 $id,
                 $expiryDate,
-                "Course paused on $informDate. Effective Stop: $stopDate. Banked Days: $remainingDays." . ($readyDate ? " Ready After: $readyDate." : "") . ($reasonText ? " Reason: $reasonText" : ""),
+                "Course paused on $informDate. Effective Stop: $stopDate. Banked Batches: $bankedBatches." . ($readyDate ? " Ready After: $readyDate." : "") . ($reasonText ? " Reason: $reasonText" : ""),
                 $userId
             ]);
 
             log_audit('student', $id, 'pause_course', [
                 'status' => $student['status'],
                 'course_status' => $student['course_status'],
-                'expiry_date' => $expiryDate
+                'expiry_date' => $expiryDate,
+                'is_double_batch' => (int)($student['is_double_batch'] ?? 0),
             ], [
                 'status' => 'paused',
                 'course_status' => 'paused',
                 'is_paused' => 1,
                 'inform_date' => $informDate,
                 'paused_at' => $stopDate,
-                'paused_remaining_days' => $remainingDays,
+                'paused_remaining_batches' => $bankedBatches,
                 'resume_ready_date' => $readyDate,
                 'pause_reason' => $reasonText,
                 'paused_by' => $userId
@@ -286,7 +292,8 @@ class StudentService
             return [
                 'inform_date' => $informDate,
                 'effective_stop_date' => $stopDate,
-                'banked_days' => $remainingDays,
+                'banked_batches' => $bankedBatches,
+                'banked_days' => $bankedBatches,
                 'ready_after_date' => $readyDate
             ];
         } catch (Throwable $e) {
@@ -296,11 +303,24 @@ class StudentService
     }
 
     /**
-     * Resume a paused course into an active batch
-     * Formula: new_expiry_date = restart_date + (banked_days - 1) days
+     * Resume a paused course into an active batch (or Double Batch), batch-wise (Sundays excluded).
+     * Single Batch: banked_batches working days from restartDate.
+     * Double Batch: ceil(banked_batches / 2) working days from restartDate.
      */
-    public static function resumeCourse(int $id, int $batchId, string $restartDate, int $userId, ?string $note = null): array
-    {
+    public static function resumeCourse(
+        int $id,
+        int $batchId,
+        string $restartDate,
+        int $userId,
+        ?string $note = null,
+        ?bool $isDoubleBatch = null,
+        ?int $secondaryBatchId = null,
+        bool $secondaryAnyBatch = false
+    ): array {
+        CoursePlanService::ensureSchema();
+        require_once __DIR__ . '/../course_engine.php';
+        require_once __DIR__ . '/../queue_engine.php';
+
         $student = self::getStudentById($id);
         if (!$student) {
             throw new RuntimeException('Student not found.');
@@ -310,20 +330,52 @@ class StudentService
             throw new RuntimeException('Student is not currently paused.');
         }
 
-        $bankedDays = (int)($student['paused_remaining_days'] ?? 0);
-        if ($bankedDays < 1) {
-            throw new RuntimeException('Student has 0 banked remaining days.');
+        $bankedBatches = (int)($student['paused_remaining_batches'] ?? 0);
+        if ($bankedBatches < 1) {
+            $bankedBatches = (int)($student['paused_remaining_days'] ?? 0);
+        }
+        if ($bankedBatches < 1) {
+            throw new RuntimeException('Student has 0 banked remaining batches.');
         }
 
-        // Check batch exists and capacity
+        $useDouble = $isDoubleBatch ?? !empty($student['is_double_batch']);
+
+        // Check primary batch capacity
         $batchCapacity = get_batch_capacity($batchId);
         $activeInBatch = count_active_students_in_batch($batchId);
         if ($activeInBatch >= $batchCapacity) {
             throw new RuntimeException("Selected batch is already at full capacity ($activeInBatch/$batchCapacity). Cannot resume into this batch.");
         }
 
-        // New expiry date calculation:
-        $newExpiryDate = date('Y-m-d', strtotime($restartDate . ' + ' . ($bankedDays - 1) . ' days'));
+        $newSecId = null;
+        $newSecAny = 0;
+        if ($useDouble) {
+            if ($secondaryAnyBatch) {
+                $newSecAny = 1;
+            } else {
+                if (!$secondaryBatchId) {
+                    throw new InvalidArgumentException('For Double Batch resume, please select a 2nd Batch or tick "Any Available Batch".');
+                }
+                if ($secondaryBatchId === $batchId) {
+                    throw new InvalidArgumentException('Primary Batch and 2nd Batch cannot be the same.');
+                }
+                $secCap = get_batch_capacity($secondaryBatchId);
+                $secActive = count_active_students_in_batch($secondaryBatchId);
+                if ($secActive >= $secCap) {
+                    throw new RuntimeException("Selected 2nd Batch is already at full capacity ($secActive/$secCap). Choose another batch or select 'Any Available Batch'.");
+                }
+                $newSecId = $secondaryBatchId;
+            }
+        }
+
+        // Batch-wise expiry calculation (Sundays excluded)
+        if ($useDouble) {
+            $breakdown = CoursePlanService::getDoubleBatchBreakdown($bankedBatches);
+            $workingDaysNeeded = max(1, $breakdown['total_working_days']);
+        } else {
+            $workingDaysNeeded = $bankedBatches;
+        }
+        $newExpiryDate = CoursePlanService::addWorkingDays($restartDate, $workingDaysNeeded);
 
         $pdo = db();
         $pdo->beginTransaction();
@@ -333,16 +385,27 @@ class StudentService
                     is_paused = 0,
                     paused_at = NULL,
                     paused_remaining_days = 0,
+                    paused_remaining_batches = 0,
                     resume_ready_date = NULL,
                     pause_reason = NULL,
                     joined_batch_id = ?,
+                    is_double_batch = ?,
+                    secondary_batch_id = ?,
+                    secondary_any_batch = ?,
                     final_expiry_date = ?,
                     status = 'active',
                     course_status = 'active',
                     updated_at = NOW()
                  WHERE id = ?"
             );
-            $stmt->execute([$batchId, $newExpiryDate, $id]);
+            $stmt->execute([
+                $batchId,
+                $useDouble ? 1 : 0,
+                $newSecId,
+                $newSecAny,
+                $newExpiryDate,
+                $id
+            ]);
 
             if ($student['joined_batch_id'] != $batchId) {
                 $pdo->prepare(
@@ -351,38 +414,67 @@ class StudentService
                 )->execute([$id, $student['joined_batch_id'], $batchId, $userId]);
             }
 
+            // Log batch mode state on resume so parity of remaining batches is tracked accurately
+            $actionType = $useDouble ? 'switch_to_double' : 'switch_to_single';
+            $pdo->prepare("
+                INSERT INTO student_batch_mode_logs
+                    (student_id, action_type, effective_date, batches_remaining, old_expiry_date, new_expiry_date, secondary_batch_id, notes, created_by)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ")->execute([
+                $id,
+                $actionType,
+                $restartDate,
+                $bankedBatches,
+                $student['final_expiry_date'],
+                $newExpiryDate,
+                $newSecId,
+                'Resumed from pause (' . ($useDouble ? 'Double Batch' : 'Single Batch') . ', ' . $bankedBatches . ' batches)',
+                $userId,
+            ]);
+
+            $modeLabel = $useDouble ? 'Double Batch (2/day)' : 'Single Batch (1/day)';
             $pdo->prepare(
                 "INSERT INTO course_adjustments (student_id, adjustment_type, days_added, old_expiry_date, new_expiry_date, note, created_by)
                  VALUES (?, 'manual_override', ?, ?, ?, ?, ?)"
             )->execute([
                 $id,
-                $bankedDays,
+                $workingDaysNeeded,
                 $student['final_expiry_date'],
                 $newExpiryDate,
-                "Resumed course on $restartDate in batch #$batchId. Restored $bankedDays banked days. New expiry: $newExpiryDate" . ($note ? " Note: $note" : ""),
+                "Resumed course on $restartDate in batch #$batchId [$modeLabel]. Restored $bankedBatches banked batches ($workingDaysNeeded working days). New expiry: $newExpiryDate" . ($note ? " Note: $note" : ""),
                 $userId
             ]);
 
             log_audit('student', $id, 'resume_course', [
                 'is_paused' => 1,
                 'status' => 'paused',
-                'banked_days' => $bankedDays
+                'banked_batches' => $bankedBatches
             ], [
                 'is_paused' => 0,
                 'status' => 'active',
                 'restart_date' => $restartDate,
                 'new_expiry_date' => $newExpiryDate,
                 'batch_id' => $batchId,
+                'is_double_batch' => $useDouble ? 1 : 0,
+                'secondary_batch_id' => $newSecId,
+                'working_days_needed' => $workingDaysNeeded,
                 'resumed_by' => $userId
             ]);
 
             $pdo->commit();
 
+            recalculate_expected_joining_dates($batchId);
+            if ($newSecId) {
+                recalculate_expected_joining_dates($newSecId);
+            }
+
             return [
                 'restart_date' => $restartDate,
                 'new_expiry_date' => $newExpiryDate,
                 'batch_id' => $batchId,
-                'restored_days' => $bankedDays
+                'restored_batches' => $bankedBatches,
+                'restored_days' => $workingDaysNeeded,
+                'is_double_batch' => $useDouble,
             ];
         } catch (Throwable $e) {
             $pdo->rollBack();
@@ -701,11 +793,42 @@ class StudentService
             throw new RuntimeException('Please fill required field(s): ' . implode(', ', $missing) . '.');
         }
 
+        // Enforce unique student mobile number across non-temporary students
+        $excludeId = !empty($options['student_id']) ? (int)$options['student_id'] : 0;
+        if ($studentMobile !== '') {
+            $cleanMob = preg_replace('/\D/', '', $studentMobile);
+            if (strlen($cleanMob) >= 10) {
+                $dupSql = "SELECT id, name, form_no, registration_no, status FROM students WHERE REPLACE(REPLACE(REPLACE(student_mobile, ' ', ''), '-', ''), '+91', '') = ? AND is_temporary = 0";
+                $dupParams = [substr($cleanMob, -10)];
+                if ($excludeId > 0) {
+                    $dupSql .= " AND id != ?";
+                    $dupParams[] = $excludeId;
+                }
+                $dupStmt = db()->prepare($dupSql);
+                $dupStmt->execute($dupParams);
+                if ($dup = $dupStmt->fetch()) {
+                    $ref = $dup['registration_no'] ?: $dup['form_no'];
+                    throw new RuntimeException("Mobile number {$cleanMob} is already registered to '{$dup['name']}' ({$ref}). Two students cannot use the same mobile number.");
+                }
+            }
+        }
+
         if (!$isEdit) {
             $anyBatch = !empty($post['any_batch']) ? 1 : 0;
             $preferredBatch = $anyBatch ? null : (!empty($post['preferred_batch_id']) ? (int)$post['preferred_batch_id'] : null);
             if (!$anyBatch && !$preferredBatch) {
                 throw new RuntimeException('Choose a preferred batch, or tick "Any Batch".');
+            }
+            $isDoubleBatch = !empty($post['is_double_batch']) ? 1 : 0;
+            $secondaryAnyBatch = !empty($post['secondary_any_batch']) ? 1 : 0;
+            $secondaryBatch = ($isDoubleBatch && !$secondaryAnyBatch && !empty($post['secondary_batch_id'])) ? (int)$post['secondary_batch_id'] : null;
+            if ($isDoubleBatch) {
+                if (!$secondaryAnyBatch && !$secondaryBatch) {
+                    throw new RuntimeException('For Double Batch, please select a Secondary Batch or tick "Any Available Batch".');
+                }
+                if ($preferredBatch && $secondaryBatch && $preferredBatch === $secondaryBatch) {
+                    throw new RuntimeException('Primary Batch and Secondary Batch must be different for Double Batch.');
+                }
             }
         }
 

@@ -1,5 +1,5 @@
 <?php
-$pageTitle = 'નવું એડમિશન ફોર્મ - Devangi Classes';
+$pageTitle = 'નવું એડમિશન ફોર્મ - Devangi Student';
 $activePage = 'apply';
 $showPublicHeader = true;
 $showBackBtn = true;
@@ -9,6 +9,10 @@ require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../../includes/functions.php';
 require_once __DIR__ . '/../../includes/student_auth.php';
 require_once __DIR__ . '/../../includes/services/StudentService.php';
+require_once __DIR__ . '/../../includes/services/CoursePlanService.php';
+
+CoursePlanService::ensureSchema();
+$coursePlans = CoursePlanService::getCoursePlans();
 
 if (is_student_logged_in()) {
     redirect('public/student/dashboard.php');
@@ -52,12 +56,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $anyBatch = isset($_POST['any_batch']) ? 1 : 0;
         $preferredBatch = $anyBatch ? null : (!empty($_POST['preferred_batch_id']) ? (int)$_POST['preferred_batch_id'] : null);
+        $isDoubleBatch = 0;
+        $secondaryAnyBatch = 0;
+        $secondaryBatch = null;
 
-        // Snapshot currently active course fee rates into student profile permanently
-        $snapFormFee = (float)get_setting('form_fee', 500);
-        $snapJoiningFee = (float)get_setting('joining_fee', 3500);
-        $snapSecondPayment = (float)get_setting('second_payment_amount', 4000);
-        $snapTotalCourseFee = $snapFormFee + $snapJoiningFee + $snapSecondPayment;
+        // Snapshot selected course plan fees into student profile permanently
+        $selectedDays = (int)($_POST['course_duration_days'] ?? get_setting('course_duration_days', 45));
+        $plan = CoursePlanService::getPlan($selectedDays);
+        $snapFormFee = $plan['form_fee'];
+        $snapJoiningFee = $plan['joining_fee'];
+        $snapSecondPayment = $plan['second_payment'];
+        $snapTotalCourseFee = $plan['total_fee'];
 
         $pdo->beginTransaction();
         $formNo = generate_form_no();
@@ -66,9 +75,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (form_no, form_submit_date, form_status, surname, first_name, father_husband_name, name, age, student_mobile,
                  husband_father_mobile, home_mobile, education, address,
                  knows_sewing, previous_sewing_work, hear_about_us, guardian_signature_name, guardian_relation,
-                 preferred_batch_id, any_batch, photo_path, status, created_by,
+                 preferred_batch_id, any_batch, is_double_batch, secondary_batch_id, secondary_any_batch, course_duration_days, course_total_batches,
+                 photo_path, status, created_by,
                  form_fee_amount, joining_fee_amount, second_payment_amount, total_course_fee)
-             VALUES (?, NOW(), 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', NULL,
+             VALUES (?, NOW(), 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', NULL,
                  ?, ?, ?, ?)"
         );
         $stmt->execute([
@@ -90,6 +100,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $data['guardian_relation'],
             $preferredBatch,
             $anyBatch,
+            $isDoubleBatch,
+            $secondaryBatch,
+            $secondaryAnyBatch,
+            $plan['days'],
+            $plan['total_batches'],
             $photoPath,
             $snapFormFee,
             $snapJoiningFee,
@@ -215,7 +230,7 @@ require_once __DIR__ . '/includes/header.php';
                     <?= htmlspecialchars($fields['student_mobile']['gujarati_label']) ?> (Mobile No.)
                     <?= $fields['student_mobile']['required'] ? '*' : '' ?>
                 </label>
-                <input type="tel" name="student_mobile" class="form-control-app" inputmode="numeric" maxlength="15"
+                <input type="tel" name="student_mobile" class="form-control-app" inputmode="numeric" maxlength="10" pattern="\d{10}" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)"
                        <?= $fields['student_mobile']['required'] ? 'required' : '' ?>
                        value="<?= htmlspecialchars($_POST['student_mobile'] ?? '') ?>" placeholder="10 આંકડાનો મોબાઈલ નંબર">
             </div>
@@ -226,7 +241,7 @@ require_once __DIR__ . '/includes/header.php';
                     <?= htmlspecialchars($fields['father_mobile']['gujarati_label']) ?>
                     <?= $fields['father_mobile']['required'] ? '*' : '' ?>
                 </label>
-                <input type="tel" name="husband_father_mobile" class="form-control-app" inputmode="numeric" maxlength="15"
+                <input type="tel" name="husband_father_mobile" class="form-control-app" inputmode="numeric" maxlength="10" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)"
                        <?= $fields['father_mobile']['required'] ? 'required' : '' ?>
                        value="<?= htmlspecialchars($_POST['husband_father_mobile'] ?? '') ?>" placeholder="પતિ / પિતાનો નંબર">
             </div>
@@ -238,7 +253,7 @@ require_once __DIR__ . '/includes/header.php';
                     <?= htmlspecialchars($fields['home_mobile']['gujarati_label']) ?>
                     <?= $fields['home_mobile']['required'] ? '*' : '' ?>
                 </label>
-                <input type="tel" name="home_mobile" class="form-control-app" inputmode="numeric" maxlength="15"
+                <input type="tel" name="home_mobile" class="form-control-app" inputmode="numeric" maxlength="10" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)"
                        <?= $fields['home_mobile']['required'] ? 'required' : '' ?>
                        value="<?= htmlspecialchars($_POST['home_mobile'] ?? '') ?>" placeholder="ઘરનો બીજો નંબર">
             </div>
@@ -273,6 +288,24 @@ require_once __DIR__ . '/includes/header.php';
                 <textarea name="address" class="form-control-app" rows="2" <?= $fields['address']['required'] ? 'required' : '' ?> placeholder="ઘર નં., સોસાયટી, વિસ્તાર, શહેર"><?= htmlspecialchars($_POST['address'] ?? '') ?></textarea>
             </div>
             <?php endif; ?>
+
+            <div class="form-group">
+                <label class="form-label">કોર્સ પસંદ કરો (Course Plan) *</label>
+                <?php $selCourseDays = (int)($_POST['course_duration_days'] ?? get_setting('course_duration_days', 45)); ?>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+                    <?php foreach ($coursePlans as $cDays => $cp): ?>
+                    <label style="border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 10px; cursor: pointer; background: #f8fafc;">
+                        <div style="display:flex; align-items:center; gap:6px; font-weight:700; font-size:13.5px;">
+                            <input type="radio" name="course_duration_days" value="<?= (int)$cDays ?>" <?= $selCourseDays === (int)$cDays ? 'checked' : '' ?>>
+                            <span><?= (int)$cDays ?> દિવસ (<?= (int)$cp['total_batches'] ?> બેચ)</span>
+                        </div>
+                        <div style="font-size:11.5px; color:#475569; margin-top:4px;">
+                            કુલ ફી: <strong>₹<?= number_format($cp['total_fee'], 0) ?></strong>
+                        </div>
+                    </label>
+                    <?php endforeach; ?>
+                </div>
+            </div>
 
             <div class="form-group">
                 <label class="form-label">પસંદગીનો બેચ સમય (Preferred Batch)</label>
@@ -325,7 +358,7 @@ require_once __DIR__ . '/includes/header.php';
                 <div class="col-6">
                     <div class="form-group">
                         <label class="form-label">તેમનો મોબાઈલ <?= $fields['referral']['required'] ? '*' : '' ?></label>
-                        <input type="tel" name="reference_mobile" class="form-control-app" inputmode="numeric"
+                        <input type="tel" name="reference_mobile" class="form-control-app" inputmode="numeric" maxlength="10" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)"
                                <?= $fields['referral']['required'] ? 'required' : '' ?>
                                value="<?= htmlspecialchars($_POST['reference_mobile'] ?? '') ?>">
                     </div>

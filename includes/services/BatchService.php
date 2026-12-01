@@ -40,9 +40,10 @@ class BatchService
     {
         $stmt = db()->prepare(
             "SELECT COUNT(*) FROM students 
-             WHERE joined_batch_id = ? AND (status IN ('active', 'extended') OR course_status IN ('active', 'extended'))"
+             WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))
+               AND (status IN ('active', 'extended') OR course_status IN ('active', 'extended'))"
         );
-        $stmt->execute([$batchId]);
+        $stmt->execute([$batchId, $batchId]);
         return (int) $stmt->fetchColumn();
     }
 
@@ -198,7 +199,7 @@ class BatchService
         );
         $historyCount = (int)$pdo->query(
             "SELECT (SELECT COUNT(*) FROM student_batch_history WHERE old_batch_id = {$id} OR new_batch_id = {$id}) +
-                    (SELECT COUNT(*) FROM students WHERE joined_batch_id = {$id} OR preferred_batch_id = {$id}) AS total"
+                    (SELECT COUNT(*) FROM students WHERE joined_batch_id = {$id} OR preferred_batch_id = {$id} OR secondary_batch_id = {$id}) AS total"
         )->fetchColumn();
 
         if ($historyCount > 0) {

@@ -5,7 +5,7 @@ require_once __DIR__ . '/../includes/payment_engine.php';
 require_once __DIR__ . '/../includes/services/PaymentService.php';
 require_once __DIR__ . '/../includes/services/ExportService.php';
 require_once __DIR__ . '/../includes/services/WhatsAppService.php';
-require_admin();
+require_permission('payments.collect');
 
 $pdo = db();
 $user = current_user();
@@ -23,7 +23,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if ($action === 'add_payment') {
             $studentId = (int)($_POST['student_id'] ?? 0);
             $stage = trim($_POST['stage'] ?? '');
-            $amount = (float)($_POST['amount'] ?? 0);
+            $rawAmount = trim((string)($_POST['amount'] ?? ''));
+            if (!preg_match('/^\d+$/', $rawAmount) || (int)$rawAmount <= 0) {
+                throw new InvalidArgumentException('Payment amount must be a positive whole integer (no decimals).');
+            }
+            $amount = (int)$rawAmount;
             $method = $_POST['method'] ?? 'cash';
             $refNo = trim($_POST['reference_no'] ?? '') ?: null;
             $secretPin = trim($_POST['secret_pin'] ?? '');
@@ -44,19 +48,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', "Payment recorded successfully! Receipt No: {$rcptNo} (Amount: ₹" . number_format($amount, 2) . ")");
             redirect('public/payments.php?payment_success=' . (int)$paymentId);
 
-        } elseif ($action === 'update_pin') {
-            $currentPin = trim($_POST['current_pin'] ?? '');
-            $newPin = trim($_POST['new_pin'] ?? '');
-
-            if (!PaymentService::verifySecretPin($currentPin, (int)$user['id'])) {
-                throw new InvalidArgumentException('Current secret PIN or password is incorrect.');
-            }
-
-            PaymentService::updateSecretPin($newPin, (int)$user['id']);
-            flash('success', 'Payment secret PIN updated successfully.');
-            redirect('public/payments.php');
-
         } elseif ($action === 'delete_payment') {
+            require_permission('payments.delete');
             $deletePaymentId = (int)($_POST['delete_payment_id'] ?? 0);
             $secretPin = trim($_POST['secret_pin'] ?? '');
             $deleteReason = trim($_POST['delete_reason'] ?? '');
@@ -70,53 +63,24 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// 2. Fetch Payment Metrics & Dues
+// 2. Fetch Payment Metrics, Dues & Active Batches
 $metrics = PaymentService::getPaymentMetrics();
 $pendingDues = PaymentService::getAllPendingDues();
+$activeBatches = $pdo->query("SELECT id, name FROM batches WHERE is_active = 1 ORDER BY start_time ASC")->fetchAll();
 
-// 3. Filters & Pagination for Payment History
-$stageFilter = $_GET['stage'] ?? '';
-$methodFilter = $_GET['method'] ?? '';
-$fromFilter = $_GET['from'] ?? '';
-$toFilter = $_GET['to'] ?? '';
-$searchFilter = trim($_GET['search'] ?? '');
-$page = max(1, (int)($_GET['page'] ?? 1));
-$perPage = 50;
-
-$filterParams = [
-    'stage' => $stageFilter,
-    'method' => $methodFilter,
-    'from' => $fromFilter,
-    'to' => $toFilter,
-    'search' => $searchFilter,
-];
-
-// 4. Excel Export (full filtered dataset)
-if (($_GET['export'] ?? '') === 'excel') {
-    $exportPayments = PaymentService::getPayments(array_merge($filterParams, ['limit' => 5000, 'offset' => 0]));
-    PaymentService::exportToCsv($exportPayments);
-    exit;
-}
-
-$paymentSummary = PaymentService::getPaymentsSummary($filterParams);
-$totalPayments = $paymentSummary['count'];
-$totalFilteredAmount = $paymentSummary['total_amount'];
-$totalPages = max(1, (int)ceil($totalPayments / $perPage));
-if ($page > $totalPages) {
-    $page = $totalPages;
-}
-
-$payments = PaymentService::getPayments(array_merge($filterParams, [
-    'limit' => $perPage,
-    'offset' => ($page - 1) * $perPage,
-]));
-
-// 5. Build Students JSON Map for instant, zero-delay frontend duplicate & due amount validation
+// 3. Fetch ONLY active students who are registered/joined in a batch
 $activeStudents = $pdo->query("
-    SELECT id, name, form_no, registration_no, student_mobile, entry_date, status, form_status 
-    FROM students 
-    WHERE is_temporary = 0
-    ORDER BY name ASC
+    SELECT s.id, s.name, s.form_no, s.registration_no, s.student_mobile, s.entry_date,
+           s.status, s.form_status, s.joined_batch_id, s.secondary_batch_id,
+           b.name AS batch_name
+    FROM students s
+    LEFT JOIN batches b ON b.id = s.joined_batch_id
+    WHERE s.is_temporary = 0
+      AND s.joined_batch_id IS NOT NULL
+      AND (s.status IN ('active', 'extended') OR s.course_status IN ('active', 'extended'))
+      AND s.is_paused = 0
+      AND s.status != 'paused'
+    ORDER BY s.name ASC
 ")->fetchAll();
 
 $studentsLedgerMap = [];
@@ -135,6 +99,24 @@ foreach ($activeStudents as $st) {
         'is_fully_paid' => $ledger['is_fully_paid'],
         'stages' => $ledger['stages']
     ];
+}
+foreach ($pendingDues as $due) {
+    $dId = (int)$due['student_id'];
+    if (!isset($studentsLedgerMap[$dId])) {
+        $ledger = PaymentService::getStudentFeeLedger($dId);
+        $studentsLedgerMap[$dId] = [
+            'id' => $dId,
+            'name' => $due['student_name'],
+            'reg_no' => $due['registration_no'] ?: $due['form_no'],
+            'phone' => $due['student_mobile'],
+            'total_course_fee' => $ledger['total_course_fee'],
+            'total_fee_overall' => $ledger['total_fee_overall'] ?? ($ledger['total_course_fee'] + ($ledger['stages']['extension_fee']['required_amount'] ?? 0)),
+            'total_paid' => $ledger['total_paid_overall'],
+            'total_due' => $ledger['total_due_overall'],
+            'is_fully_paid' => $ledger['is_fully_paid'],
+            'stages' => $ledger['stages']
+        ];
+    }
 }
 $studentsLedgerJson = json_encode($studentsLedgerMap);
 
@@ -193,18 +175,99 @@ require_once __DIR__ . '/../includes/layout_header.php';
     font-variant-numeric: tabular-nums;
 }
 .student-fee-card {
-    background: var(--bg);
+    background: #F8FAFC;
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 12px 14px;
+    border-radius: var(--radius-lg, 10px);
+    padding: 14px 16px;
     margin-bottom: 14px;
 }
-.fee-stage-pills {
+.sfc-head {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 8px;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
 }
+.sfc-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text);
+}
+.sfc-reg {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted);
+    margin-left: 4px;
+}
+.sfc-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.sfc-metric-box {
+    background: #FFFFFF;
+    border: 1px solid var(--border-light, #E2E8F0);
+    border-radius: 6px;
+    padding: 8px 10px;
+}
+.sfc-metric-lbl {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+    margin-bottom: 2px;
+}
+.sfc-metric-val {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+}
+.sfc-metric-sub {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-top: 1px;
+}
+.sfc-stages-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 6px;
+    margin-top: 10px;
+}
+.sfc-stage-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 7px 10px;
+    border-radius: 6px;
+    background: #FFFFFF;
+    border: 1px solid var(--border-light, #E2E8F0);
+    font-size: 11.5px;
+    text-align: left;
+}
+.sfc-stage-tile.is-due {
+    border-color: var(--warning-border);
+    background: #FFFBEB;
+    cursor: pointer;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.sfc-stage-tile.is-due:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+.sfc-stage-name {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+}
+.sfc-stage-status {
+    font-weight: 700;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.sfc-stage-status.paid { color: #166534; }
+.sfc-stage-status.due { color: #B45309; }
 .payment-methods-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -295,10 +358,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
 <div class="page-header">
     <p class="page-header-subtitle">Record stage-wise student fees, monitor outstanding dues, and generate official receipts.</p>
     <div class="action-group">
-        <button type="button" class="btn btn-sm btn-secondary" onclick="openPinModal()">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <span>Security PIN</span>
-        </button>
+        <a href="<?= url('public/payment_history.php') ?>" class="btn btn-sm btn-secondary">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            <span>Payment History &amp; Passbook</span>
+        </a>
         <a href="<?= url('public/manual_receipt.php') ?>" class="btn btn-sm">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
             <span>Manual / Temp Receipt</span>
@@ -370,16 +433,250 @@ require_once __DIR__ . '/../includes/layout_header.php';
 </div>
 <?php endif; ?>
 
+<style>
+.pay-step-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: var(--primary-hover);
+    margin-bottom: 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--border);
+}
+.pay-step-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: #fff;
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.quick-amount-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+.quick-amt-chip {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.quick-amt-chip:hover:not(:disabled) {
+    border-color: var(--primary);
+    background: var(--primary-light);
+    color: var(--primary-hover);
+}
+.quick-amt-chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.fee-progress-track {
+    width: 100%;
+    height: 4px;
+    background: #e2e8f0;
+    border-radius: 4px;
+    overflow: hidden;
+    margin: 2px 0 0;
+}
+.fee-progress-fill {
+    height: 100%;
+    background: #10b981;
+    border-radius: 4px;
+    transition: width 0.25s ease;
+}
+.stage-pill-btn {
+    cursor: pointer;
+    border: 1px solid transparent;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.stage-pill-btn:hover { transform: translateY(-1px); box-shadow: 0 2px 4px rgba(15,23,42,0.08); }
+.pay-live-summary {
+    display: none;
+    background: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 12px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--text);
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+/* Unified Searchable Student Picker */
+.student-picker {
+    position: relative;
+}
+.student-picker-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+.student-picker-icon {
+    position: absolute;
+    left: 11px;
+    color: var(--muted);
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+}
+.student-picker-input {
+    width: 100%;
+    padding-left: 34px !important;
+    padding-right: 64px !important;
+    cursor: text;
+}
+.student-picker-actions {
+    position: absolute;
+    right: 8px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.student-picker-clear {
+    border: none;
+    background: var(--surface-subtle);
+    color: var(--muted);
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    cursor: pointer;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    line-height: 1;
+    padding: 0;
+}
+.student-picker-clear:hover {
+    background: var(--border);
+    color: var(--text);
+}
+.student-picker-caret {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+.student-picker-dropdown {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    right: 0;
+    background: #FFFFFF;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12), 0 4px 10px -2px rgba(15, 23, 42, 0.06);
+    max-height: 270px;
+    overflow-y: auto;
+    z-index: 60;
+}
+.student-picker-dropdown.open {
+    display: block;
+}
+.student-picker-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border-light);
+    transition: background 0.12s ease;
+}
+.student-picker-item:last-child {
+    border-bottom: none;
+}
+.student-picker-item:hover,
+.student-picker-item.active-opt {
+    background: #F8FAFC;
+}
+.student-picker-item.selected {
+    background: var(--primary-light);
+}
+.student-picker-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+.student-picker-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 6px;
+    background: var(--primary-light);
+    color: var(--primary-hover);
+    font-weight: 700;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.student-picker-name {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.student-picker-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.student-picker-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex-shrink: 0;
+}
+.student-picker-batch {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+}
+.student-picker-empty {
+    padding: 18px 12px;
+    text-align: center;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+</style>
+
 <!-- Record New Payment Panel -->
 <div class="card" id="recordPaymentPanel">
     <div class="card-header-bar">
         <div>
             <h2>Record New Payment</h2>
-            <small class="muted">Select a registered student to auto-check remaining dues and prevent duplicate stage payments.</small>
+            <small class="muted">Select a student, choose fee stage &amp; amount, and authorize via Owner's WhatsApp OTP.</small>
         </div>
         <div class="action-group">
             <span class="badge badge-green">Duplicate Guard Active</span>
-            <span class="badge badge-purple">PIN Authorization Required</span>
+            <span class="badge badge-purple">Owner WhatsApp OTP Only</span>
         </div>
     </div>
 
@@ -390,17 +687,74 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <div class="payment-form-grid">
             <!-- Left Column: Student, Stage & Amount -->
             <div>
+                <div class="pay-step-head">
+                    <span class="pay-step-num">1</span>
+                    <span>Student &amp; Fee Stage</span>
+                </div>
+
                 <div class="form-group">
-                    <label for="studentQuickSearch">Select Student *</label>
-                    <input type="text" id="studentQuickSearch" placeholder="Type name, mobile, or reg/form no to filter..." oninput="filterStudentOptions(this.value)" style="margin-bottom: 6px;">
-                    <select name="student_id" id="studentSelect" required onchange="onStudentChange(this.value)">
-                        <option value="">-- Choose Registered Student --</option>
-                        <?php foreach ($activeStudents as $st): ?>
-                            <option value="<?= $st['id'] ?>" data-search="<?= e(strtolower($st['name'] . ' ' . ($st['registration_no'] ?: '') . ' ' . ($st['form_no'] ?: '') . ' ' . ($st['student_mobile'] ?? ''))) ?>">
-                                <?= e($st['name']) ?> — [<?= e($st['registration_no'] ?: $st['form_no']) ?>]
-                            </option>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                        <label for="studentQuickSearch" style="margin-bottom: 0;">Select Active Student *</label>
+                        <span id="studentMatchCount" class="muted" style="font-size: 11px;"><?= count($activeStudents) ?> students</span>
+                    </div>
+                    <div class="batch-tab-bar" id="paymentBatchTabs" style="margin-bottom: 8px; width: 100%;">
+                        <button type="button" class="batch-tab-item active" data-batch-id="" onclick="setPaymentBatchFilter('', this)">All</button>
+                        <?php foreach ($activeBatches as $ab): ?>
+                            <button type="button" class="batch-tab-item" data-batch-id="<?= (int)$ab['id'] ?>" onclick="setPaymentBatchFilter('<?= (int)$ab['id'] ?>', this)"><?= e($ab['name']) ?></button>
                         <?php endforeach; ?>
-                    </select>
+                    </div>
+                    <input type="hidden" name="student_id" id="studentSelect" value="">
+                    <div class="student-picker" id="studentPickerWrap">
+                        <div class="student-picker-input-wrap">
+                            <span class="student-picker-icon">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                            </span>
+                            <input type="text" id="studentQuickSearch" class="student-picker-input" autocomplete="off"
+                                   placeholder="Search &amp; choose student (name, mobile, reg no)..."
+                                   onfocus="openStudentPicker()" oninput="onStudentSearchInput(this.value)">
+                            <div class="student-picker-actions">
+                                <button type="button" id="clearStudentBtn" class="student-picker-clear" title="Clear selection" onclick="clearSelectedStudent()">&times;</button>
+                                <button type="button" class="student-picker-caret" title="Toggle list" onclick="toggleStudentPicker()">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="student-picker-dropdown" id="studentPickerDropdown">
+                            <?php foreach ($activeStudents as $st):
+                                $stId = (int)$st['id'];
+                                $stLedger = $studentsLedgerMap[$stId] ?? null;
+                                $stDue = $stLedger ? (float)$stLedger['total_due'] : 0;
+                                $stReg = $st['registration_no'] ?: $st['form_no'];
+                                $stInit = mb_strtoupper(mb_substr($st['name'], 0, 1, 'UTF-8'), 'UTF-8');
+                                $stSearch = strtolower($st['name'] . ' ' . ($st['registration_no'] ?: '') . ' ' . ($st['form_no'] ?: '') . ' ' . ($st['student_mobile'] ?? '') . ' ' . ($st['batch_name'] ?? ''));
+                            ?>
+                                <div class="student-picker-item"
+                                     data-id="<?= $stId ?>"
+                                     data-label="<?= e($st['name'] . ' — [' . $stReg . ']') ?>"
+                                     data-batch-id="<?= (int)$st['joined_batch_id'] ?>"
+                                     data-secondary-batch-id="<?= (int)($st['secondary_batch_id'] ?? 0) ?>"
+                                     data-search="<?= e($stSearch) ?>"
+                                     onclick="selectStudentFromPicker(<?= $stId ?>)">
+                                    <div class="student-picker-left">
+                                        <div class="student-picker-avatar"><?= e($stInit) ?></div>
+                                        <div style="min-width:0;">
+                                            <div class="student-picker-name"><?= e($st['name']) ?></div>
+                                            <div class="student-picker-sub"><?= e($stReg) ?> &bull; <?= e($st['student_mobile']) ?></div>
+                                        </div>
+                                    </div>
+                                    <div class="student-picker-right">
+                                        <span class="student-picker-batch"><?= e($st['batch_name'] ?: '-') ?></span>
+                                        <?php if ($stDue > 0): ?>
+                                            <span class="badge badge-amber" style="font-size: 10.5px; padding: 1px 6px;">₹<?= number_format($stDue, 0) ?> Due</span>
+                                        <?php else: ?>
+                                            <span class="badge badge-green" style="font-size: 10.5px; padding: 1px 6px;">Paid</span>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
+                            <?php endforeach; ?>
+                            <div class="student-picker-empty" id="studentPickerEmpty" style="display: none;">No active students match your filter.</div>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- Live Student Fee Summary Card (Populated by JS) -->
@@ -422,77 +776,56 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <label for="amountInput">Amount to Collect (₹) *</label>
                     <div class="input-currency-group">
                         <span class="input-currency-prefix">₹</span>
-                        <input type="number" step="0.01" name="amount" id="amountInput" placeholder="0.00" required oninput="validateAmountLimit()">
+                        <input type="number" step="1" min="1" max="500000" name="amount" id="amountInput" placeholder="0" required oninput="this.value=this.value.replace(/[^0-9]/g,''); validateAmountLimit(); updatePaymentSummary();">
                     </div>
-                    <div id="amountLimitNote" style="font-size: 12px; margin-top: 5px; font-weight: 600;"></div>
+                    <div class="quick-amount-row" id="quickAmountRow" style="display: none;">
+                        <button type="button" class="quick-amt-chip" id="chipFullDue" onclick="applyQuickAmount('full')">Full Due</button>
+                        <button type="button" class="quick-amt-chip" id="chipHalfDue" onclick="applyQuickAmount('half')">50% Due</button>
+                        <button type="button" class="quick-amt-chip" onclick="applyQuickAmount(1000)">₹1,000</button>
+                        <button type="button" class="quick-amt-chip" onclick="applyQuickAmount(2000)">₹2,000</button>
+                        <button type="button" class="quick-amt-chip" onclick="applyQuickAmount(5000)">₹5,000</button>
+                    </div>
+                    <div id="amountLimitNote" style="font-size: 12px; margin-top: 6px; font-weight: 600;"></div>
                 </div>
 
                 <div id="overPaymentAlert" class="flash flash-error" style="display: none; margin-top: 12px; margin-bottom: 0;"></div>
             </div>
 
-            <!-- Right Column: Payment Method, Reference & Security PIN -->
+            <!-- Right Column: Payment Method, Reference & Owner WhatsApp OTP -->
             <div>
+                <div class="pay-step-head">
+                    <span class="pay-step-num">2</span>
+                    <span>Payment Mode &amp; Owner OTP</span>
+                </div>
+
                 <div class="form-group">
                     <label>Payment Method *</label>
                     <div class="payment-methods-grid">
                         <label class="method-card-label">
-                            <input type="radio" name="method" value="cash" checked>
+                            <input type="radio" name="method" value="cash" checked onchange="onPaymentMethodChange()">
                             <span>Cash</span>
                         </label>
                         <label class="method-card-label">
-                            <input type="radio" name="method" value="upi">
+                            <input type="radio" name="method" value="upi" onchange="onPaymentMethodChange()">
                             <span>UPI / GPay</span>
-                        </label>
-                        <label class="method-card-label">
-                            <input type="radio" name="method" value="bank_transfer">
-                            <span>Bank Transfer</span>
-                        </label>
-                        <label class="method-card-label">
-                            <input type="radio" name="method" value="cheque">
-                            <span>Cheque</span>
                         </label>
                     </div>
                 </div>
 
                 <div class="form-group">
-                    <label for="refNoInput">Reference / Transaction / UTR No.</label>
-                    <input type="text" name="reference_no" id="refNoInput" placeholder="e.g. UPI Txn ID or Cheque No.">
+                    <label for="refNoInput" id="refNoLabel">Reference / Note (Optional)</label>
+                    <input type="text" name="reference_no" id="refNoInput" maxlength="80" placeholder="Optional cash receipt note">
                 </div>
 
-                <!-- WhatsApp OTP & PIN Authorization Box -->
+                <!-- Owner WhatsApp OTP Authorization Widget -->
                 <?php
-                $waCfg = WhatsAppService::getConfig();
-                $maskedList = [];
-                if ($waCfg['mobile_1'] !== '') $maskedList[] = WhatsAppService::maskPhone($waCfg['mobile_1']);
-                if ($waCfg['mobile_2'] !== '') $maskedList[] = WhatsAppService::maskPhone($waCfg['mobile_2']);
+                $otpSendFn = 'sendPaymentWhatsAppOtp';
+                include __DIR__ . '/../includes/partials/otp_auth_widget.php';
                 ?>
-                <div class="otp-auth-box">
-                    <div class="otp-auth-head">
-                        <span style="font-weight: 700; font-size: 13px; color: var(--text);">WhatsApp OTP / Security PIN *</span>
-                        <button type="button" id="sendPayWaOtpBtn" onclick="sendPaymentWhatsAppOtp()" class="btn btn-sm btn-secondary">
-                            Send WhatsApp OTP
-                        </button>
-                    </div>
 
-                    <div class="muted" style="font-size: 12px; margin-bottom: 10px;">
-                        <?php if (!empty($maskedList)): ?>
-                            OTP will be sent to authorized numbers: <strong><?= e(implode(', ', $maskedList)) ?></strong>.
-                        <?php else: ?>
-                            WhatsApp numbers not configured. <a href="<?= url('public/settings.php') ?>" style="font-weight: 600;">Configure in Settings</a> or use Master PIN.
-                        <?php endif; ?>
-                    </div>
+                <div id="payLiveSummary" class="pay-live-summary"></div>
 
-                    <div id="payWaOtpStatus" style="display: none; font-size: 12px; font-weight: 600; padding: 8px 10px; border-radius: var(--radius); margin-bottom: 10px;"></div>
-
-                    <div style="position: relative;">
-                        <input type="text" name="secret_pin" id="secretPinInput" required placeholder="Enter 6-digit OTP or Master PIN" style="font-weight: 700; letter-spacing: 2px; padding-right: 38px;" autocomplete="off">
-                        <button type="button" onclick="togglePinVisibility()" style="position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: var(--muted); padding: 4px;" title="Show / Hide PIN">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                        </button>
-                    </div>
-                </div>
-
-                <div style="margin-top: 16px;">
+                <div style="margin-top: 12px;">
                     <button type="submit" class="btn btn-block" id="recordSubmitBtn">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                         <span>Authorize &amp; Record Payment</span>
@@ -503,263 +836,94 @@ require_once __DIR__ . '/../includes/layout_header.php';
     </form>
 </div>
 
-<!-- Tabbed Ledger Card: Payment History & Outstanding Dues -->
-<div class="card" id="paymentsTabsSection">
-    <div class="tabs-underline">
-        <button type="button" id="tabBtnHistory" onclick="switchViewTab('history')" class="tab-underline-btn <?= $activeTab === 'history' ? 'active' : '' ?>">
-            <span>Payments History</span>
-            <span class="badge <?= $activeTab === 'history' ? 'badge-purple' : 'badge-gray' ?>"><?= count($payments) ?></span>
-        </button>
-        <button type="button" id="tabBtnDues" onclick="switchViewTab('dues')" class="tab-underline-btn <?= $activeTab === 'dues' ? 'active' : '' ?>">
-            <span>Outstanding Dues</span>
-            <span class="badge <?= count($pendingDues) > 0 ? 'badge-red' : 'badge-gray' ?>"><?= count($pendingDues) ?></span>
-        </button>
-    </div>
-
-    <!-- TAB 1: OUTSTANDING DUES LIST -->
-    <div id="duesTabPane" style="display: <?= $activeTab === 'dues' ? 'block' : 'none' ?>;">
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
-            <div>
-                <h3>Student Outstanding Dues</h3>
-                <small class="muted">Students with pending joining, second installment, or extension fees.</small>
-            </div>
-            <div>
-                <input type="text" id="duesSearchInput" placeholder="Search name or mobile..." onkeyup="filterDuesTable()" style="width: 240px; height: 34px; padding: 6px 10px; border: 1px solid var(--border-input); border-radius: var(--radius); font-size: 13px;">
+<!-- Student Outstanding Dues Section -->
+<div class="card" id="paymentsTabsSection" style="padding: 20px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+        <div>
+            <h3 style="margin: 0; font-size: 17px; font-weight: 700; color: #0f172a;">Student Outstanding Dues</h3>
+            <div class="muted" style="font-size: 13px; margin-top: 2px;">
+                Students with pending fees: <strong style="color: var(--danger);"><?= count($pendingDues) ?> students pending</strong>
             </div>
         </div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <input type="text" id="duesSearchInput" placeholder="Search name or mobile..." onkeyup="filterDuesTable()" style="width: 220px; height: 34px; padding: 6px 10px; border: 1px solid var(--border-input); border-radius: var(--radius); font-size: 13px;">
+            <a href="<?= url('public/payment_history.php') ?>" class="btn btn-sm btn-secondary">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                <span>View All History</span>
+            </a>
+        </div>
+    </div>
 
-        <div class="table-wrap">
-            <table id="duesTable">
-                <thead>
+    <div class="table-wrap">
+        <table id="duesTable">
+            <thead>
+                <tr>
+                    <th>Student</th>
+                    <th>Fee Stage</th>
+                    <th>Pending Amount</th>
+                    <th>Due Date</th>
+                    <th class="text-right">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if (empty($pendingDues)): ?>
                     <tr>
-                        <th>Student</th>
-                        <th>Fee Stage</th>
-                        <th>Pending Amount</th>
-                        <th>Due Date</th>
-                        <th class="text-right">Actions</th>
+                        <td colspan="5" style="text-align: center; padding: 36px 20px; color: var(--success); font-weight: 600;">
+                            All student fees are up to date. No pending dues.
+                        </td>
                     </tr>
-                </thead>
-                <tbody>
-                    <?php if (empty($pendingDues)): ?>
-                        <tr>
-                            <td colspan="5" style="text-align: center; padding: 36px 20px; color: var(--success); font-weight: 600;">
-                                All student fees are up to date. No pending dues.
-                            </td>
-                        </tr>
-                    <?php else: ?>
-                        <?php foreach ($pendingDues as $due):
-                            $inits = mb_substr($due['student_name'], 0, 1, 'UTF-8');
-                        ?>
-                            <tr class="due-row">
-                                <td>
-                                    <div style="display: flex; align-items: center; gap: 10px;">
-                                        <div class="student-avatar"><?= e(strtoupper($inits)) ?></div>
-                                        <div>
-                                            <div style="font-weight: 600; color: var(--text);" class="due-student-name">
-                                                <a href="<?= url('public/student_profile.php?id=' . (int)$due['student_id']) ?>" style="color: inherit; text-decoration: none;" onmouseover="this.style.color='var(--primary)'" onmouseout="this.style.color='inherit'"><?= e($due['student_name']) ?></a>
-                                            </div>
-                                            <div class="muted due-student-phone" style="font-size: 12px;">
-                                                <?= e($due['registration_no']) ?> &bull; <?= e($due['student_mobile']) ?>
-                                            </div>
+                <?php else: ?>
+                    <?php foreach ($pendingDues as $due):
+                        $inits = mb_substr($due['student_name'], 0, 1, 'UTF-8');
+                    ?>
+                        <tr class="due-row">
+                            <td>
+                                <div style="display: flex; align-items: center; gap: 10px;">
+                                    <div class="student-avatar"><?= e(strtoupper($inits)) ?></div>
+                                    <div>
+                                        <div style="font-weight: 600; color: var(--text);" class="due-student-name">
+                                            <a href="<?= url('public/student_profile.php?id=' . (int)$due['student_id']) ?>" style="color: inherit; text-decoration: none;" onmouseover="this.style.color='var(--primary)'" onmouseout="this.style.color='inherit'"><?= e($due['student_name']) ?></a>
+                                        </div>
+                                        <div class="muted due-student-phone" style="font-size: 12px;">
+                                            <?= e($due['registration_no']) ?> &bull; <?= e($due['student_mobile']) ?>
                                         </div>
                                     </div>
-                                </td>
-                                <td>
-                                    <span class="badge badge-purple"><?= e($due['fee_label']) ?></span>
-                                </td>
-                                <td style="font-weight: 700; color: var(--warning-hover); font-variant-numeric: tabular-nums;">
-                                    ₹<?= number_format($due['amount'], 2) ?>
-                                </td>
-                                <td>
-                                    <?php if ($due['is_urgent']): ?>
-                                        <span class="badge badge-red">Overdue</span>
-                                        <div style="font-size: 11.5px; color: var(--danger); margin-top: 2px;"><?= e($due['due_date']) ?></div>
-                                    <?php else: ?>
-                                        <span style="font-variant-numeric: tabular-nums;"><?= e($due['due_date']) ?></span>
-                                    <?php endif; ?>
-                                </td>
-                                <td class="text-right" style="white-space: nowrap;">
-                                    <div class="action-group" style="justify-content: flex-end;">
-                                        <button type="button" class="btn btn-sm btn-success" onclick="quickPayFromDues(<?= $due['student_id'] ?>, '<?= e($due['stage']) ?>', <?= (float)$due['amount'] ?>)">
-                                            Pay Now
-                                        </button>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="badge badge-purple"><?= e($due['fee_label']) ?></span>
+                            </td>
+                            <td style="font-weight: 700; color: var(--warning-hover); font-variant-numeric: tabular-nums;">
+                                ₹<?= number_format($due['amount'], 2) ?>
+                            </td>
+                            <td>
+                                <?php if ($due['is_urgent']): ?>
+                                    <span class="badge badge-red">Overdue</span>
+                                    <div style="font-size: 11.5px; color: var(--danger); margin-top: 2px;"><?= e($due['due_date']) ?></div>
+                                <?php else: ?>
+                                    <span style="font-variant-numeric: tabular-nums;"><?= e($due['due_date']) ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="text-right" style="white-space: nowrap;">
+                                <div class="action-group" style="justify-content: flex-end;">
+                                    <button type="button" class="btn btn-sm btn-success" onclick="quickPayFromDues(<?= $due['student_id'] ?>, '<?= e($due['stage']) ?>', <?= (float)$due['amount'] ?>)">
+                                        Pay Now
+                                    </button>
 
-                                        <?php
-                                        $waMsg = "નમસ્તે {$due['student_name']},\nદેવાંગી સીવણ ક્લાસીસ તરફથી જાણ કરવાની કે તમારી " . $due['fee_label'] . " પેટે ₹" . number_format($due['amount']) . " ભરવાના બાકી છે.\nમહેરબાની કરીને વહેલી તકે ક્લાસ પર આવીને જમા કરાવી આપશો.\nઆભાર!\nદેવાંગી સીવણ ક્લાસીસ";
-                                        $waUrl = "https://api.whatsapp.com/send?phone=91" . preg_replace('/\D/', '', $due['student_mobile']) . "&text=" . urlencode($waMsg);
-                                        ?>
-                                        <a href="<?= e($waUrl) ?>" target="_blank" class="btn btn-sm btn-secondary" title="Send WhatsApp Reminder">
-                                            Reminder
-                                        </a>
-                                    </div>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <!-- TAB 2: PAYMENT TRANSACTIONS HISTORY -->
-    <div id="historyTabPane" style="display: <?= $activeTab === 'history' ? 'block' : 'none' ?>;">
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
-            <div>
-                <h3>Payment Transactions</h3>
-                <div class="muted" style="font-size: 12.5px;">
-                    Filtered Total: <strong style="color: var(--success);">₹<?= number_format($totalFilteredAmount, 2) ?></strong> (<?= count($payments) ?> receipts)
-                </div>
-            </div>
-            <div class="action-group">
-                <?= render_export_button('?export=excel&stage=' . urlencode($stageFilter) . '&from=' . urlencode($fromFilter) . '&to=' . urlencode($toFilter), 'Export CSV') ?>
-            </div>
-        </div>
-
-        <!-- Clean Filter Bar -->
-        <form method="get" action="?tab=history#paymentsTabsSection" class="filter-form" style="background: var(--bg); padding: 14px; border-radius: var(--radius-lg); border: 1px solid var(--border); margin-bottom: 16px;">
-            <input type="hidden" name="tab" value="history">
-            <div style="flex: 2 1 200px;">
-                <label for="paySearchFilter">Search</label>
-                <input type="text" id="paySearchFilter" name="search" value="<?= e($searchFilter) ?>" placeholder="Receipt no, name, mobile, reg no...">
-            </div>
-            <div style="flex: 1 1 150px;">
-                <label for="payStageFilter">Stage</label>
-                <select id="payStageFilter" name="stage" onchange="this.form.submit()">
-                    <option value="">All Stages</option>
-                    <option value="joining_fee" <?= $stageFilter === 'joining_fee' ? 'selected' : '' ?>>1st Joining Fee</option>
-                    <option value="second_payment" <?= $stageFilter === 'second_payment' ? 'selected' : '' ?>>2nd Payment</option>
-                    <option value="form_fee" <?= $stageFilter === 'form_fee' ? 'selected' : '' ?>>Form Fee</option>
-                    <option value="extension_fee" <?= $stageFilter === 'extension_fee' ? 'selected' : '' ?>>Extension Fee</option>
-                    <option value="other" <?= $stageFilter === 'other' ? 'selected' : '' ?>>Other Fee</option>
-                </select>
-            </div>
-            <div style="flex: 1 1 130px;">
-                <label for="payMethodFilter">Method</label>
-                <select id="payMethodFilter" name="method" onchange="this.form.submit()">
-                    <option value="">All Methods</option>
-                    <option value="cash" <?= $methodFilter === 'cash' ? 'selected' : '' ?>>Cash</option>
-                    <option value="upi" <?= $methodFilter === 'upi' ? 'selected' : '' ?>>UPI / GPay</option>
-                    <option value="bank_transfer" <?= $methodFilter === 'bank_transfer' ? 'selected' : '' ?>>Bank Transfer</option>
-                    <option value="cheque" <?= $methodFilter === 'cheque' ? 'selected' : '' ?>>Cheque</option>
-                </select>
-            </div>
-            <div style="flex: 1 1 130px;">
-                <label for="payFromFilter">From</label>
-                <input type="date" id="payFromFilter" name="from" value="<?= e($fromFilter) ?>">
-            </div>
-            <div style="flex: 1 1 130px;">
-                <label for="payToFilter">To</label>
-                <input type="date" id="payToFilter" name="to" value="<?= e($toFilter) ?>">
-            </div>
-            <div class="form-actions">
-                <button type="submit" class="btn btn-secondary">Filter</button>
-                <?php if ($stageFilter !== '' || $methodFilter !== '' || $fromFilter !== '' || $toFilter !== '' || $searchFilter !== ''): ?>
-                    <a href="<?= url('public/payments.php?tab=history#paymentsTabsSection') ?>" class="btn btn-secondary">Reset</a>
+                                    <?php
+                                    $waMsg = "નમસ્તે {$due['student_name']},\nદેવાંગી સીવણ ક્લાસીસ તરફથી જાણ કરવાની કે તમારી " . $due['fee_label'] . " પેટે ₹" . number_format($due['amount']) . " ભરવાના બાકી છે.\nમહેરબાની કરીને વહેલી તકે ક્લાસ પર આવીને જમા કરાવી આપશો.\nઆભાર!\nદેવાંગી સીવણ ક્લાસીસ";
+                                    $waUrl = "https://api.whatsapp.com/send?phone=91" . preg_replace('/\D/', '', $due['student_mobile']) . "&text=" . urlencode($waMsg);
+                                    ?>
+                                    <a href="<?= e($waUrl) ?>" target="_blank" class="btn btn-sm btn-secondary" title="Send WhatsApp Reminder">
+                                        Reminder
+                                    </a>
+                                </div>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
                 <?php endif; ?>
-            </div>
-        </form>
-
-        <div class="table-wrap">
-            <table>
-                <thead>
-                    <tr>
-                        <th>Date &amp; Time</th>
-                        <th>Receipt No</th>
-                        <th>Student Name</th>
-                        <th>Stage</th>
-                        <th>Amount</th>
-                        <th>Method</th>
-                        <th>Ref / UTR</th>
-                        <th class="text-right">Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <?php if (empty($payments)): ?>
-                        <tr>
-                            <td colspan="8" class="muted" style="text-align: center; padding: 36px 20px;">
-                                No payment records match the selected criteria.
-                            </td>
-                        </tr>
-                    <?php else: ?>
-                        <?php foreach ($payments as $p): ?>
-                            <tr>
-                                <td style="white-space: nowrap;">
-                                    <div style="font-weight: 600; color: var(--text);"><?= date('d M Y', strtotime($p['payment_date'])) ?></div>
-                                    <div class="muted" style="font-size: 11.5px;"><?= date('h:i A', strtotime($p['payment_date'])) ?></div>
-                                </td>
-                                <td>
-                                    <span class="receipt-code"><?= e($p['receipt_no']) ?></span>
-                                </td>
-                                <td>
-                                    <div style="font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                                        <a href="<?= url('public/student_profile.php?id=' . (int)$p['student_id']) ?>" style="color: inherit; text-decoration: none;" onmouseover="this.style.color='var(--primary)'" onmouseout="this.style.color='inherit'"><?= e($p['student_name']) ?></a>
-                                        <?php if (!empty($p['is_manual'])): ?>
-                                            <span class="badge badge-amber">Manual</span>
-                                        <?php endif; ?>
-                                    </div>
-                                    <div class="muted" style="font-size: 11.5px;">
-                                        <?= e($p['registration_no'] ?: $p['form_no']) ?>
-                                    </div>
-                                    <?php if (!empty($p['notes'])): ?>
-                                        <div style="font-size: 11.5px; color: var(--primary); margin-top: 2px;">
-                                            <?= e($p['notes']) ?>
-                                        </div>
-                                    <?php endif; ?>
-                                </td>
-                                <td>
-                                    <span class="badge badge-gray">
-                                        <?= e($stageNames[$p['stage']] ?? ucwords(str_replace('_', ' ', $p['stage']))) ?>
-                                    </span>
-                                </td>
-                                <td style="font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap;">
-                                    ₹<?= number_format($p['amount'], 2) ?>
-                                </td>
-                                <td>
-                                    <span class="badge badge-gray"><?= strtoupper(e($p['method'])) ?></span>
-                                </td>
-                                <td>
-                                    <code style="font-size: 12px; color: var(--muted);">
-                                        <?= $p['reference_no'] ? e($p['reference_no']) : '-' ?>
-                                    </code>
-                                </td>
-                                <td class="text-right" style="white-space: nowrap;">
-                                    <div class="action-group" style="justify-content: flex-end;">
-                                        <a href="<?= url('public/receipt.php?id=' . $p['id']) ?>" target="_blank" class="btn btn-sm btn-secondary" title="Print Receipt">
-                                            Receipt
-                                        </a>
-
-                                        <?php
-                                        $stageClean = $stageNames[$p['stage']] ?? $p['stage'];
-                                        $rcptMsg = "*દેવાંગી સીવણ ક્લાસીસ - ફી રસીદ*\n---------------------------\nરસીદ નં: {$p['receipt_no']}\nવિદ્યાર્થી: {$p['student_name']}\nતારીખ: " . date('d-M-Y', strtotime($p['payment_date'])) . "\nતબક્કો: {$stageClean}\nરકમ: ₹" . number_format($p['amount'], 2) . "\nપદ્ધતિ: " . strtoupper($p['method']) . "\n---------------------------\nફી જમા થઈ ગયેલ છે. આભાર!\nદેવાંગી સીવણ ક્લાસીસ";
-                                        $waRcptUrl = "https://api.whatsapp.com/send?phone=91" . preg_replace('/\D/', '', $p['student_mobile'] ?? '') . "&text=" . urlencode($rcptMsg);
-                                        ?>
-                                        <a href="<?= e($waRcptUrl) ?>" target="_blank" class="btn btn-sm btn-secondary" title="Share Receipt on WhatsApp">
-                                            Share
-                                        </a>
-
-                                        <button type="button" class="btn btn-sm btn-icon btn-secondary" onclick="openStudentLedger(<?= $p['student_id'] ?>)" title="View Student Fee Statement">
-                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-                                        </button>
-
-                                        <button type="button" class="btn btn-sm btn-icon btn-danger-ghost" onclick='openDeletePaymentModal(<?= json_encode([
-                                            "id" => (int)$p["id"],
-                                            "receipt_no" => $p["receipt_no"],
-                                            "student_name" => $p["student_name"],
-                                            "amount" => (float)$p["amount"],
-                                            "stage" => $stageClean,
-                                            "date" => date("d-M-Y", strtotime($p["payment_date"]))
-                                        ], JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' title="Delete Payment Receipt">
-                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                                        </button>
-                                    </div>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
-                </tbody>
-            </table>
-        </div>
-        <?= render_pagination($totalPayments, $page, $perPage, array_merge($_GET, ['tab' => 'history']), '#paymentsTabsSection') ?>
+            </tbody>
+        </table>
     </div>
 </div>
 
@@ -787,8 +951,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 </div>
 
                 <div class="form-group">
-                    <label for="delSecretPin">Security PIN *</label>
-                    <input type="password" id="delSecretPin" name="secret_pin" required placeholder="Enter authorization PIN..." autocomplete="new-password">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                        <label for="delSecretPin" style="margin-bottom:0;">Owner WhatsApp OTP *</label>
+                        <button type="button" id="delSendOtpBtn" class="btn btn-sm btn-secondary" onclick="sendDeletePaymentOtp('payment')">Send OTP</button>
+                    </div>
+                    <div id="delOtpStatus" style="display:none;font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px;margin-bottom:8px;"></div>
+                    <input type="text" id="delSecretPin" name="secret_pin" required maxlength="6" pattern="\d{6}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" placeholder="6-digit Owner WhatsApp OTP" style="font-weight:700;letter-spacing:4px;text-align:center;" autocomplete="off">
                 </div>
 
                 <div class="form-group" style="margin-bottom: 0;">
@@ -800,41 +968,6 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <div class="custom-modal-footer">
                 <button type="button" class="btn btn-secondary" onclick="closeDeletePaymentModal()">Cancel</button>
                 <button type="submit" class="btn btn-danger">Confirm &amp; Delete Payment</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- ==================== CHANGE PIN MODAL ==================== -->
-<div class="custom-modal-overlay" id="pinModal">
-    <div class="custom-modal" style="max-width: 420px;">
-        <div class="custom-modal-header">
-            <h3>Change Payment Security PIN</h3>
-            <button type="button" class="custom-modal-close" onclick="closePinModal()" aria-label="Close">&times;</button>
-        </div>
-        <form method="post" action="">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="update_pin">
-
-            <div class="custom-modal-body">
-                <p class="muted" style="font-size: 12.5px; margin: 0 0 14px;">
-                    This security PIN authorizes payment entries and cancellations. Default initial PIN: <strong>1234</strong>.
-                </p>
-
-                <div class="form-group">
-                    <label for="curPinInput">Current PIN or Account Password *</label>
-                    <input type="password" id="curPinInput" name="current_pin" required placeholder="Current PIN">
-                </div>
-
-                <div class="form-group" style="margin-bottom: 0;">
-                    <label for="newPinInput">New Security PIN (min 4 digits) *</label>
-                    <input type="text" id="newPinInput" name="new_pin" minlength="4" required placeholder="e.g. 5678" style="font-weight: 700; letter-spacing: 2px;">
-                </div>
-            </div>
-
-            <div class="custom-modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closePinModal()">Cancel</button>
-                <button type="submit" class="btn">Update PIN</button>
             </div>
         </form>
     </div>
@@ -900,31 +1033,74 @@ function onStudentChange(studentId) {
     }
 
     var totalDueHtml = data.total_due > 0
-        ? '<span class="badge badge-red" style="margin-left: auto;">Total Due: ₹' + data.total_due.toLocaleString('en-IN') + '</span>'
-        : '<span class="badge badge-green" style="margin-left: auto;">All Fees Paid</span>';
+        ? '<span class="badge badge-red">₹' + data.total_due.toLocaleString('en-IN') + ' Due</span>'
+        : '<span class="badge badge-green">All Fees Paid</span>';
 
     var extReq = stages.extension_fee ? (stages.extension_fee.paid_amount + stages.extension_fee.due_amount) : 0;
     var totalFeeAmount = data.total_fee_overall || (data.total_course_fee + extReq);
     var subFeeBreakdown = '';
     if (extReq > 0) {
-        subFeeBreakdown = ' <span class="muted" style="font-size: 11px;">(Course: ₹' + data.total_course_fee.toLocaleString('en-IN') + ' + Extension: ₹' + extReq.toLocaleString('en-IN') + ')</span>';
+        subFeeBreakdown = '<div class="sfc-metric-sub">Course ₹' + data.total_course_fee.toLocaleString('en-IN') + ' + Ext ₹' + extReq.toLocaleString('en-IN') + '</div>';
+    }
+
+    var pct = totalFeeAmount > 0 ? Math.min(100, Math.round((data.total_paid / totalFeeAmount) * 100)) : 100;
+    var clearBtn = document.getElementById('clearStudentBtn');
+    if (clearBtn) clearBtn.style.display = 'flex';
+
+    function makeStageTile(stageKey, label, stObj) {
+        if (!stObj) return '';
+        if (stObj.is_paid) {
+            return '<div class="sfc-stage-tile">' +
+                '<span class="sfc-stage-name">' + label + '</span>' +
+                '<span class="sfc-stage-status paid">✓ Paid</span>' +
+            '</div>';
+        }
+        return '<button type="button" class="sfc-stage-tile is-due" onclick="selectStageFromPill(\'' + stageKey + '\')" title="Click to collect ' + label + '">' +
+            '<span class="sfc-stage-name">' + label + '</span>' +
+            '<span class="sfc-stage-status due">₹' + stObj.due_amount.toLocaleString('en-IN') + ' Due</span>' +
+        '</button>';
+    }
+
+    var formPill = makeStageTile('form_fee', 'Form Fee', stages.form_fee);
+    var joinPill = makeStageTile('joining_fee', '1st Joining', stages.joining_fee);
+    var secondPill = makeStageTile('second_payment', '2nd Payment', stages.second_payment);
+    var extPill = '';
+    if (stages.extension_fee.due_amount > 0) {
+        extPill = makeStageTile('extension_fee', 'Extension', stages.extension_fee);
+    } else if (stages.extension_fee.paid_amount > 0) {
+        extPill = '<div class="sfc-stage-tile">' +
+            '<span class="sfc-stage-name">Extension</span>' +
+            '<span class="sfc-stage-status paid">✓ Paid (₹' + stages.extension_fee.paid_amount.toLocaleString('en-IN') + ')</span>' +
+        '</div>';
     }
 
     overviewBox.innerHTML =
         '<div class="student-fee-card">' +
-            '<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">' +
-                '<strong style="font-size: 13px; color: var(--text);">' + escapeHtml(data.name) + ' (' + escapeHtml(data.reg_no) + ')</strong>' +
-                '<div style="font-size: 12px; font-weight: 600; color: var(--text);">' +
-                    'Paid: ₹' + data.total_paid.toLocaleString('en-IN') + ' / ₹' + totalFeeAmount.toLocaleString('en-IN') +
+            '<div class="sfc-head">' +
+                '<div><span class="sfc-title">' + escapeHtml(data.name) + '</span><span class="sfc-reg">' + escapeHtml(data.reg_no) + '</span></div>' +
+                totalDueHtml +
+            '</div>' +
+            '<div class="sfc-metrics">' +
+                '<div class="sfc-metric-box">' +
+                    '<div class="sfc-metric-lbl">Total Fee</div>' +
+                    '<div class="sfc-metric-val">₹' + totalFeeAmount.toLocaleString('en-IN') + '</div>' +
                     subFeeBreakdown +
                 '</div>' +
+                '<div class="sfc-metric-box">' +
+                    '<div class="sfc-metric-lbl">Paid (' + pct + '%)</div>' +
+                    '<div class="sfc-metric-val" style="color: #166534;">₹' + data.total_paid.toLocaleString('en-IN') + '</div>' +
+                '</div>' +
+                '<div class="sfc-metric-box">' +
+                    '<div class="sfc-metric-lbl">Pending Due</div>' +
+                    '<div class="sfc-metric-val" style="color: ' + (data.total_due > 0 ? '#DC2626' : '#64748B') + ';">₹' + data.total_due.toLocaleString('en-IN') + '</div>' +
+                '</div>' +
             '</div>' +
-            '<div class="fee-stage-pills">' +
-                formStatusHtml +
-                joiningStatusHtml +
-                secondStatusHtml +
-                extStatusHtml +
-                totalDueHtml +
+            '<div class="fee-progress-track"><div class="fee-progress-fill" style="width:' + pct + '%;"></div></div>' +
+            '<div class="sfc-stages-grid">' +
+                formPill +
+                joinPill +
+                secondPill +
+                extPill +
             '</div>' +
         '</div>';
     overviewBox.style.display = 'block';
@@ -943,6 +1119,25 @@ function onStudentChange(studentId) {
 
     stageSelect.value = preferredStage;
     onStageChange();
+}
+
+function selectStageFromPill(stageKey) {
+    var stageSelect = document.getElementById('stageSelect');
+    stageSelect.value = stageKey;
+    onStageChange();
+}
+
+function clearSelectedStudent() {
+    document.getElementById('studentQuickSearch').value = '';
+    document.getElementById('studentSelect').value = '';
+    document.getElementById('clearStudentBtn').style.display = 'none';
+    document.getElementById('quickAmountRow').style.display = 'none';
+    document.querySelectorAll('#studentPickerDropdown .student-picker-item').forEach(function(item) {
+        item.classList.remove('selected');
+    });
+    filterStudentOptions('');
+    onStudentChange('');
+    updatePaymentSummary();
 }
 
 function updateStageOption(elementId, stageData) {
@@ -1025,7 +1220,71 @@ function onStageChange() {
         currentMaxAllowed = 0;
     }
 
+    var quickRow = document.getElementById('quickAmountRow');
+    var chipFull = document.getElementById('chipFullDue');
+    var chipHalf = document.getElementById('chipHalfDue');
+    if (quickRow) {
+        quickRow.style.display = 'flex';
+        if (chipFull) chipFull.style.display = (currentMaxAllowed && currentMaxAllowed > 0) ? 'inline-block' : 'none';
+        if (chipHalf) chipHalf.style.display = (currentMaxAllowed && currentMaxAllowed >= 2) ? 'inline-block' : 'none';
+    }
     validateAmountLimit();
+    updatePaymentSummary();
+}
+
+function applyQuickAmount(val) {
+    var inp = document.getElementById('amountInput');
+    var amt = 0;
+    if (val === 'full') {
+        amt = Math.round(currentMaxAllowed || 0);
+    } else if (val === 'half') {
+        amt = currentMaxAllowed ? Math.round(currentMaxAllowed / 2) : 0;
+    } else {
+        amt = Math.round(parseFloat(val) || 0);
+        if (currentMaxAllowed !== null && currentMaxAllowed > 0 && amt > currentMaxAllowed) {
+            amt = Math.round(currentMaxAllowed);
+        }
+    }
+    if (amt > 0) {
+        inp.value = amt;
+        validateAmountLimit();
+        updatePaymentSummary();
+    }
+}
+
+function onPaymentMethodChange() {
+    var methodEl = document.querySelector('input[name="method"]:checked');
+    var method = methodEl ? methodEl.value : 'cash';
+    var refLabel = document.getElementById('refNoLabel');
+    var refInput = document.getElementById('refNoInput');
+    if (method === 'upi') {
+        refLabel.textContent = 'UPI / GPay Transaction / UTR No.';
+        refInput.placeholder = 'e.g. 432198765432 (12-digit UTR)';
+    } else {
+        refLabel.textContent = 'Reference / Note (Optional)';
+        refInput.placeholder = 'Optional cash receipt note';
+    }
+    updatePaymentSummary();
+}
+
+function updatePaymentSummary() {
+    var box = document.getElementById('payLiveSummary');
+    if (!box) return;
+    var stId = document.getElementById('studentSelect').value;
+    var stageSelect = document.getElementById('stageSelect');
+    var amount = parseFloat(document.getElementById('amountInput').value);
+    var methodEl = document.querySelector('input[name="method"]:checked');
+    var method = methodEl ? methodEl.value.toUpperCase().replace('_', ' ') : 'CASH';
+
+    if (!stId || !studentsLedger[stId] || isNaN(amount) || amount <= 0) {
+        box.style.display = 'none';
+        return;
+    }
+    var stName = studentsLedger[stId].name;
+    var stageText = stageSelect.options[stageSelect.selectedIndex] ? stageSelect.options[stageSelect.selectedIndex].getAttribute('data-base-label') || stageSelect.options[stageSelect.selectedIndex].text : '';
+    box.innerHTML = '<span><strong>Summary:</strong> ' + escapeHtml(stName) + ' &bull; ' + escapeHtml(stageText) + ' &bull; ' + escapeHtml(method) + '</span>' +
+                    '<strong style="color:var(--primary-hover);font-size:13.5px;">₹' + amount.toLocaleString('en-IN', {minimumFractionDigits: 2}) + '</strong>';
+    box.style.display = 'flex';
 }
 
 function validateAmountLimit() {
@@ -1068,34 +1327,29 @@ function validatePaymentSubmission() {
         alert('Amount cannot exceed maximum due balance (₹' + currentMaxAllowed + ').');
         return false;
     }
-    if (!pin) {
-        alert('Please enter the Security PIN or WhatsApp OTP.');
-        document.getElementById('secretPinInput').focus();
+    syncAuthSecret();
+    var pin = document.getElementById('secretPinInput').value.trim();
+    if (!pin || pin.length < 6) {
+        alert('Please enter the 6-digit Owner WhatsApp OTP.');
+        focusAuthInput();
         return false;
     }
 
+    var btn = document.getElementById('recordSubmitBtn');
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span>Authorizing &amp; Recording...</span>';
+    }
     return true;
 }
 
 function switchViewTab(tab) {
-    var duesPane = document.getElementById('duesTabPane');
-    var histPane = document.getElementById('historyTabPane');
-    var btnDues = document.getElementById('tabBtnDues');
-    var btnHist = document.getElementById('tabBtnHistory');
-
-    if (tab === 'dues') {
-        duesPane.style.display = 'block';
-        histPane.style.display = 'none';
-        btnDues.classList.add('active');
-        btnHist.classList.remove('active');
-        history.replaceState(null, null, '?tab=dues');
-    } else {
-        duesPane.style.display = 'none';
-        histPane.style.display = 'block';
-        btnHist.classList.add('active');
-        btnDues.classList.remove('active');
-        history.replaceState(null, null, '?tab=history');
+    if (tab === 'history') {
+        window.location.href = '<?= url("public/payment_history.php") ?>';
+        return;
     }
+    var duesPane = document.getElementById('duesTabPane');
+    if (duesPane) duesPane.style.display = 'block';
 }
 
 function dismissSuccessNotice() {
@@ -1109,8 +1363,7 @@ function dismissSuccessNotice() {
 }
 
 function quickPayFromDues(studentId, stage, amount) {
-    document.getElementById('studentSelect').value = studentId;
-    onStudentChange(studentId);
+    selectStudentFromPicker(studentId);
     document.getElementById('stageSelect').value = stage;
     onStageChange();
     document.getElementById('amountInput').value = amount;
@@ -1120,11 +1373,10 @@ function quickPayFromDues(studentId, stage, amount) {
         panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     setTimeout(function() {
-        document.getElementById('secretPinInput').focus();
+        focusAuthInput();
     }, 450);
 }
 
-var payOtpCooldown = null;
 function sendPaymentWhatsAppOtp() {
     var stId = document.getElementById('studentSelect').value;
     var stageSelect = document.getElementById('stageSelect');
@@ -1135,7 +1387,11 @@ function sendPaymentWhatsAppOtp() {
 
     if (!stId || !studentsLedger[stId]) {
         alert('Please select a student first.');
-        document.getElementById('studentSelect').focus();
+        var searchBox = document.getElementById('studentQuickSearch');
+        if (searchBox) {
+            searchBox.focus();
+            openStudentPicker();
+        }
         return;
     }
     if (!stageSelect.value) {
@@ -1152,14 +1408,18 @@ function sendPaymentWhatsAppOtp() {
     var studentName = studentsLedger[stId].name + ' (' + studentsLedger[stId].reg_no + ')';
     var stageLabel = stageSelect.options[stageSelect.selectedIndex].text;
 
-    var btn = document.getElementById('sendPayWaOtpBtn');
-    var statusBox = document.getElementById('payWaOtpStatus');
+    var btn = document.getElementById('sendWaOtpBtn');
+    var lbl = document.getElementById('sendWaOtpLabel');
+    var statusBox = document.getElementById('waOtpStatusBox');
+    var statusText = document.getElementById('waOtpStatusText');
+    var expPill = document.getElementById('waOtpExpiryPill');
     btn.disabled = true;
-    btn.innerText = 'Sending...';
-    statusBox.style.display = 'block';
+    lbl.textContent = 'Sending...';
+    statusBox.style.display = 'flex';
     statusBox.style.background = 'var(--primary-light)';
     statusBox.style.color = 'var(--primary-hover)';
-    statusBox.innerText = 'Sending WhatsApp OTP to authorized numbers...';
+    statusText.textContent = 'Sending WhatsApp OTP to authorized numbers...';
+    if (expPill) expPill.style.display = 'none';
 
     fetch('<?= url('api/send_payment_otp.php') ?>', {
         method: 'POST',
@@ -1168,10 +1428,13 @@ function sendPaymentWhatsAppOtp() {
             csrf_token: '<?= e(csrf_token()) ?>',
             context: 'payment',
             student_name: studentName,
+            student_mobile: studentData ? (studentData.student_mobile || '') : '',
+            batch_name: studentData ? (studentData.batch_name || '') : '',
             amount: amount,
             stage_label: stageLabel,
             method: method,
-            reference_no: refNo
+            reference_no: refNo,
+            remaining_amount: (studentData && studentData.remaining_fees) ? studentData.remaining_fees : null
         })
     })
     .then(function(r) { return r.json(); })
@@ -1179,41 +1442,24 @@ function sendPaymentWhatsAppOtp() {
         if (data.success) {
             statusBox.style.background = 'var(--success-bg)';
             statusBox.style.color = '#166534';
-            statusBox.innerText = data.message;
-            document.getElementById('secretPinInput').focus();
-
-            var sec = 60;
-            if (payOtpCooldown) clearInterval(payOtpCooldown);
-            payOtpCooldown = setInterval(function() {
-                sec--;
-                if (sec <= 0) {
-                    clearInterval(payOtpCooldown);
-                    btn.disabled = false;
-                    btn.innerText = 'Resend OTP';
-                } else {
-                    btn.innerText = 'Resend (' + sec + 's)';
-                }
-            }, 1000);
+            statusText.textContent = data.message;
+            clearOtpBoxes();
+            startOtpTimers(60, 300);
         } else {
             statusBox.style.background = 'var(--danger-bg)';
             statusBox.style.color = '#991B1B';
-            statusBox.innerText = data.error || 'Failed to send OTP.';
+            statusText.textContent = data.error || 'Failed to send OTP.';
             btn.disabled = false;
-            btn.innerText = 'Send WhatsApp OTP';
+            lbl.textContent = 'Send WhatsApp OTP';
         }
     })
     .catch(function() {
         statusBox.style.background = 'var(--danger-bg)';
         statusBox.style.color = '#991B1B';
-        statusBox.innerText = 'Network error: Unable to connect to server.';
+        statusText.textContent = 'Network error: Unable to connect to server.';
         btn.disabled = false;
-        btn.innerText = 'Send WhatsApp OTP';
+        lbl.textContent = 'Send WhatsApp OTP';
     });
-}
-
-function togglePinVisibility() {
-    var inp = document.getElementById('secretPinInput');
-    inp.type = (inp.type === 'password') ? 'text' : 'password';
 }
 
 function filterDuesTable() {
@@ -1226,19 +1472,100 @@ function filterDuesTable() {
     });
 }
 
+var currentPaymentBatchFilter = '';
+
+function openStudentPicker() {
+    var dd = document.getElementById('studentPickerDropdown');
+    if (dd) dd.classList.add('open');
+}
+
+function closeStudentPicker() {
+    var dd = document.getElementById('studentPickerDropdown');
+    if (dd) dd.classList.remove('open');
+}
+
+function toggleStudentPicker() {
+    var dd = document.getElementById('studentPickerDropdown');
+    if (!dd) return;
+    if (dd.classList.contains('open')) {
+        dd.classList.remove('open');
+    } else {
+        dd.classList.add('open');
+        var inp = document.getElementById('studentQuickSearch');
+        if (inp) inp.focus();
+    }
+}
+
+function onStudentSearchInput(val) {
+    openStudentPicker();
+    var clearBtn = document.getElementById('clearStudentBtn');
+    if (clearBtn) clearBtn.style.display = (val && val.trim() !== '') ? 'flex' : (document.getElementById('studentSelect').value ? 'flex' : 'none');
+    filterStudentOptions(val);
+}
+
+function selectStudentFromPicker(studentId) {
+    var idStr = String(studentId || '');
+    document.getElementById('studentSelect').value = idStr;
+    var items = document.querySelectorAll('#studentPickerDropdown .student-picker-item');
+    var matchedLabel = '';
+    items.forEach(function(item) {
+        if (item.getAttribute('data-id') === idStr) {
+            item.classList.add('selected');
+            matchedLabel = item.getAttribute('data-label') || '';
+        } else {
+            item.classList.remove('selected');
+        }
+    });
+    if (!matchedLabel && studentsLedger[studentId]) {
+        matchedLabel = studentsLedger[studentId].name + ' — [' + studentsLedger[studentId].reg_no + ']';
+    }
+    var inp = document.getElementById('studentQuickSearch');
+    if (inp && matchedLabel) inp.value = matchedLabel;
+    var clearBtn = document.getElementById('clearStudentBtn');
+    if (clearBtn) clearBtn.style.display = idStr ? 'flex' : 'none';
+    closeStudentPicker();
+    onStudentChange(idStr);
+}
+
+function setPaymentBatchFilter(batchId, btn) {
+    currentPaymentBatchFilter = batchId ? String(batchId) : '';
+    document.querySelectorAll('#paymentBatchTabs .batch-tab-item').forEach(function(el) {
+        el.classList.remove('active');
+    });
+    if (btn) btn.classList.add('active');
+    var searchEl = document.getElementById('studentQuickSearch');
+    var selectedId = document.getElementById('studentSelect').value;
+    filterStudentOptions(selectedId ? '' : (searchEl ? searchEl.value : ''));
+    openStudentPicker();
+}
+
 function filterStudentOptions(term) {
     var q = (term || '').trim().toLowerCase();
-    var sel = document.getElementById('studentSelect');
-    if (!sel) return;
-    Array.from(sel.options).forEach(function(opt, idx) {
-        if (idx === 0) {
-            opt.hidden = false;
-            return;
-        }
-        var hay = opt.getAttribute('data-search') || opt.text.toLowerCase();
-        opt.hidden = (q !== '' && hay.indexOf(q) === -1 && !opt.selected);
+    var items = document.querySelectorAll('#studentPickerDropdown .student-picker-item');
+    var count = 0;
+    items.forEach(function(item) {
+        var hay = item.getAttribute('data-search') || '';
+        var bId = item.getAttribute('data-batch-id') || '';
+        var secBId = item.getAttribute('data-secondary-batch-id') || '';
+        var batchOk = (currentPaymentBatchFilter === '' || bId === currentPaymentBatchFilter || secBId === currentPaymentBatchFilter);
+        var searchOk = (q === '' || hay.indexOf(q) !== -1);
+        var show = batchOk && searchOk;
+        item.style.display = show ? 'flex' : 'none';
+        if (show) count++;
     });
+    var emptyEl = document.getElementById('studentPickerEmpty');
+    if (emptyEl) emptyEl.style.display = (count === 0) ? 'block' : 'none';
+    var cntEl = document.getElementById('studentMatchCount');
+    if (cntEl) cntEl.textContent = count + ' student' + (count === 1 ? '' : 's');
 }
+
+document.addEventListener('click', function(e) {
+    var wrap = document.getElementById('studentPickerWrap');
+    var tabs = document.getElementById('paymentBatchTabs');
+    if (wrap && !wrap.contains(e.target) && (!tabs || !tabs.contains(e.target))) {
+        closeStudentPicker();
+    }
+});
 
 function openDeletePaymentModal(data) {
     document.getElementById('delPaymentId').value = data.id;
@@ -1352,11 +1679,66 @@ function escapeHtml(text) {
     return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function sendDeletePaymentOtp(ctx) {
+    var btn = document.getElementById('delSendOtpBtn');
+    var status = document.getElementById('delOtpStatus');
+    var stName = document.getElementById('delStudentName').innerText || 'Student';
+    var amtStr = (document.getElementById('delAmount').innerText || '0').replace(/[^\d.]/g, '');
+    var amt = parseFloat(amtStr) || 1;
+    var rcpt = document.getElementById('delReceiptNo').innerText || '';
+
+    btn.disabled = true;
+    btn.innerText = 'Sending...';
+    status.style.display = 'block';
+    status.style.background = 'var(--primary-light)';
+    status.style.color = 'var(--primary-hover)';
+    status.innerText = 'Sending delete authorization OTP to Owner WhatsApp...';
+
+    fetch('<?= url('api/send_payment_otp.php') ?>', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            csrf_token: '<?= e(csrf_token()) ?>',
+            context: ctx || 'delete_payment',
+            student_name: stName + (rcpt ? ' (Delete ' + rcpt + ')' : ''),
+            amount: amt,
+            stage_label: 'Cancel / Delete Receipt',
+            method: 'CANCEL'
+        })
+    })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+        if (data.success) {
+            status.style.background = 'var(--success-bg)';
+            status.style.color = '#166534';
+            status.innerText = data.message;
+            document.getElementById('delSecretPin').focus();
+            var sec = 60;
+            var t = setInterval(function() {
+                sec--;
+                if (sec <= 0) { clearInterval(t); btn.disabled = false; btn.innerText = 'Resend OTP'; }
+                else { btn.innerText = 'Resend (' + sec + 's)'; }
+            }, 1000);
+        } else {
+            status.style.background = 'var(--danger-bg)';
+            status.style.color = '#991B1B';
+            status.innerText = data.error || 'Failed to send OTP.';
+            btn.disabled = false;
+            btn.innerText = 'Send OTP';
+        }
+    })
+    .catch(function() {
+        status.style.background = 'var(--danger-bg)';
+        status.style.color = '#991B1B';
+        status.innerText = 'Network error.';
+        btn.disabled = false;
+        btn.innerText = 'Send OTP';
+    });
+}
+
 window.onclick = function(event) {
-    var pinM = document.getElementById('pinModal');
     var ledM = document.getElementById('studentLedgerModal');
     var delM = document.getElementById('deletePaymentModal');
-    if (event.target === pinM) closePinModal();
     if (event.target === ledM) closeStudentLedger();
     if (event.target === delM) closeDeletePaymentModal();
 };
@@ -1376,8 +1758,7 @@ document.addEventListener('DOMContentLoaded', function() {
     var preStage = '<?= e($_GET['stage'] ?? '') ?>';
     var stSelect = document.getElementById('studentSelect');
     if (stSelect) {
-        stSelect.value = preStudentId;
-        onStudentChange(preStudentId);
+        selectStudentFromPicker(preStudentId);
         if (preStage) {
             var stg = document.getElementById('stageSelect');
             if (stg) {

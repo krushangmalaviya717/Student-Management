@@ -5,12 +5,38 @@
 require_once __DIR__ . '/ApiAuth.php';
 require_once __DIR__ . '/../includes/services/PaymentService.php';
 
-$user = ApiAuth::requireAuth();
+$user = ApiAuth::requirePermission('payments.history');
 $method = $_SERVER['REQUEST_METHOD'];
 
 try {
     if ($method === 'GET') {
-        if (isset($_GET['metrics'])) {
+        if (isset($_GET['action']) && $_GET['action'] === 'student_ledger') {
+            $studentId = (int)($_GET['student_id'] ?? 0);
+            if ($studentId <= 0) {
+                ApiResponse::error('Valid student_id is required', 400);
+            }
+            $st = db()->prepare("SELECT id, name, form_no, registration_no, student_mobile FROM students WHERE id = ?");
+            $st->execute([$studentId]);
+            $student = $st->fetch();
+            if (!$student) {
+                ApiResponse::error('Student not found', 404);
+            }
+            $ledger = PaymentService::getStudentFeeLedger($studentId);
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode([
+                'success' => true,
+                'student_id' => (int)$student['id'],
+                'student_name' => $student['name'],
+                'registration_no' => $student['registration_no'] ?: $student['form_no'],
+                'phone' => $student['student_mobile'],
+                'total_course_fee' => $ledger['total_course_fee'],
+                'total_fee_overall' => $ledger['total_fee_overall'],
+                'total_paid' => $ledger['total_paid_overall'],
+                'total_due' => $ledger['total_due_overall'],
+                'stages' => $ledger['stages'],
+            ]);
+            exit;
+        } elseif (isset($_GET['metrics'])) {
             $metrics = PaymentService::getPaymentMetrics();
             ApiResponse::json($metrics, 200, 'Payment metrics fetched');
         } else {

@@ -3,7 +3,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/course_engine.php';
 require_once __DIR__ . '/../includes/services/StudentService.php';
-require_admin();
+require_permission('students.edit');
 
 $pdo = db();
 $id = (int)($_GET['id'] ?? 0);
@@ -55,6 +55,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $data = StudentService::validateStudentData($mergedInput, [
             'is_edit' => true,
+            'student_id' => $id,
             'has_photo' => !empty($finalPhotoPath),
         ]);
 
@@ -251,18 +252,18 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <?php endif; ?>
             <div>
                 <label for="edit_mobile">Student Mobile <?= $fields['student_mobile']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="text" id="edit_mobile" name="student_mobile" value="<?= e($_POST['student_mobile'] ?? $student['student_mobile']) ?>" <?= $fields['student_mobile']['required'] ? 'required' : '' ?>>
+                <input type="tel" id="edit_mobile" name="student_mobile" maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" value="<?= e($_POST['student_mobile'] ?? $student['student_mobile']) ?>" <?= $fields['student_mobile']['required'] ? 'required' : '' ?>>
             </div>
             <?php if ($fields['father_mobile']['visible']): ?>
             <div>
                 <label for="edit_guardian_mobile">Father / Husband Mobile <?= $fields['father_mobile']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="text" id="edit_guardian_mobile" name="husband_father_mobile" value="<?= e($_POST['husband_father_mobile'] ?? $student['husband_father_mobile']) ?>" <?= $fields['father_mobile']['required'] ? 'required' : '' ?>>
+                <input type="tel" id="edit_guardian_mobile" name="husband_father_mobile" maxlength="10" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" value="<?= e($_POST['husband_father_mobile'] ?? $student['husband_father_mobile']) ?>" <?= $fields['father_mobile']['required'] ? 'required' : '' ?>>
             </div>
             <?php endif; ?>
             <?php if ($fields['home_mobile']['visible']): ?>
             <div>
                 <label for="edit_home_mobile">Home Mobile <?= $fields['home_mobile']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="text" id="edit_home_mobile" name="home_mobile" value="<?= e($_POST['home_mobile'] ?? $student['home_mobile']) ?>" <?= $fields['home_mobile']['required'] ? 'required' : '' ?>>
+                <input type="tel" id="edit_home_mobile" name="home_mobile" maxlength="10" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" value="<?= e($_POST['home_mobile'] ?? $student['home_mobile']) ?>" <?= $fields['home_mobile']['required'] ? 'required' : '' ?>>
             </div>
             <?php endif; ?>
             <?php if ($fields['education']['visible']): ?>
@@ -340,7 +341,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </div>
             <div>
                 <label for="edit_ref_mobile">Reference Mobile <?= $fields['referral']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="text" id="edit_ref_mobile" name="reference_mobile" value="<?= e($_POST['reference_mobile'] ?? ($referral['relative_mobile'] ?? '')) ?>" <?= $fields['referral']['required'] ? 'required' : '' ?>>
+                <input type="tel" id="edit_ref_mobile" name="reference_mobile" maxlength="10" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" value="<?= e($_POST['reference_mobile'] ?? ($referral['relative_mobile'] ?? '')) ?>" <?= $fields['referral']['required'] ? 'required' : '' ?>>
             </div>
         </div>
         <?php endif; ?>
@@ -409,15 +410,15 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <div class="row form-group">
             <div>
                 <label for="edit_form_fee">1. Form Fee (₹)</label>
-                <input type="number" step="0.01" min="0" id="edit_form_fee" name="form_fee_amount" value="<?= e($_POST['form_fee_amount'] ?? (!empty($student['form_fee_amount']) ? $student['form_fee_amount'] : '500')) ?>">
+                <input type="number" step="1" min="0" id="edit_form_fee" name="form_fee_amount" value="<?= e($_POST['form_fee_amount'] ?? (!empty($student['form_fee_amount']) ? $student['form_fee_amount'] : '500')) ?>">
             </div>
             <div>
                 <label for="edit_joining_fee">2. 1st Joining Fee (₹)</label>
-                <input type="number" step="0.01" min="0" id="edit_joining_fee" name="joining_fee_amount" value="<?= e($_POST['joining_fee_amount'] ?? (!empty($student['joining_fee_amount']) ? $student['joining_fee_amount'] : '3500')) ?>">
+                <input type="number" step="1" min="0" id="edit_joining_fee" name="joining_fee_amount" value="<?= e($_POST['joining_fee_amount'] ?? (!empty($student['joining_fee_amount']) ? $student['joining_fee_amount'] : '3500')) ?>">
             </div>
             <div>
                 <label for="edit_second_fee">3. 2nd Payment (₹)</label>
-                <input type="number" step="0.01" min="0" id="edit_second_fee" name="second_payment_amount" value="<?= e($_POST['second_payment_amount'] ?? (!empty($student['second_payment_amount']) ? $student['second_payment_amount'] : '4000')) ?>">
+                <input type="number" step="1" min="0" id="edit_second_fee" name="second_payment_amount" value="<?= e($_POST['second_payment_amount'] ?? (!empty($student['second_payment_amount']) ? $student['second_payment_amount'] : '4000')) ?>">
             </div>
         </div>
 

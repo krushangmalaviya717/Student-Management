@@ -4,7 +4,7 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/extension_engine.php';
 require_once __DIR__ . '/../includes/services/WhatsAppService.php';
 require_once __DIR__ . '/../includes/services/StudentService.php';
-require_super_admin();
+require_permission('settings.manage');
 
 $pdo = db();
 $error = null;
@@ -66,17 +66,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', 'Institute branding, contact info, and print rules saved.');
 
         } elseif ($action === 'update_fees') {
-            foreach (['form_fee', 'joining_fee', 'second_payment_amount', 'second_payment_due_days'] as $key) {
+            $feeKeys = [
+                'form_fee', 'joining_fee', 'second_payment_amount', 'second_payment_due_days',
+                'course_30_form_fee', 'course_30_joining_fee', 'course_30_second_payment',
+                'alumni_min_days', 'alumni_rate_tier1', 'alumni_rate_tier2', 'alumni_rate_tier3',
+            ];
+            foreach ($feeKeys as $key) {
                 if (isset($_POST[$key])) {
                     $val = trim((string)$_POST[$key]);
                     if ((float)$val < 0) {
-                        throw new InvalidArgumentException('Fee amounts and due days cannot be negative.');
+                        throw new InvalidArgumentException('Fee amounts, rates, and days cannot be negative.');
                     }
                     set_setting($key, $val, $uid, 'fees');
                 }
             }
             log_audit('settings', null, 'update_fees', null, $_POST);
-            flash('success', 'Fee structure and due rules updated.');
+            flash('success', 'Course fee plans (30 & 45 days) and alumni practice rates updated.');
 
         } elseif ($action === 'update_extension_rate') {
             update_extension_charge_rate((float)$_POST['per_day_charge'], $_POST['effective_from'], $uid);
@@ -84,14 +89,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         } elseif ($action === 'update_course') {
             $courseDays = max(1, (int)($_POST['course_duration_days'] ?? 45));
+            $batches45 = max(1, (int)($_POST['course_45_batches'] ?? 39));
+            $batches30 = max(1, (int)($_POST['course_30_batches'] ?? 26));
             $batchCap = max(1, (int)($_POST['default_batch_capacity'] ?? 8));
+            $applyToAll = !empty($_POST['apply_capacity_to_all']);
+
             set_setting('course_duration_days', (string)$courseDays, $uid, 'course');
+            set_setting('course_45_batches', (string)$batches45, $uid, 'course');
+            set_setting('course_30_batches', (string)$batches30, $uid, 'course');
             set_setting('default_batch_capacity', (string)$batchCap, $uid, 'batch');
+
+            $updatedBatchesCount = 0;
+            if ($applyToAll) {
+                require_once __DIR__ . '/../includes/queue_engine.php';
+                $upd = $pdo->prepare("UPDATE batches SET capacity = ?, updated_at = NOW() WHERE is_active = 1");
+                $upd->execute([$batchCap]);
+                $updatedBatchesCount = $upd->rowCount();
+                $activeIds = $pdo->query("SELECT id FROM batches WHERE is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
+                foreach ($activeIds as $bId) {
+                    recalculate_expected_joining_dates((int)$bId);
+                }
+            }
+
             log_audit('settings', null, 'update_course', null, [
                 'course_duration_days' => $courseDays,
+                'course_45_batches' => $batches45,
+                'course_30_batches' => $batches30,
                 'default_batch_capacity' => $batchCap,
+                'apply_capacity_to_all' => $applyToAll,
+                'updated_batches_count' => $updatedBatchesCount,
             ]);
-            flash('success', 'Course duration and default batch capacity updated.');
+            $msg = 'Course plans, batch counts, and default capacity updated.';
+            if ($applyToAll) {
+                $msg .= " All active batches updated to {$batchCap} seats.";
+            }
+            flash('success', $msg);
 
         } elseif ($action === 'update_numbering') {
             $prefixKeys = ['form_no_prefix', 'registration_no_prefix', 'receipt_no_prefix', 'invoice_no_prefix'];
@@ -441,41 +473,101 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
 <!-- ==================== TAB 3: FEES & EXTENSION RATE ==================== -->
 <div class="settings-tab-pane <?= $activeTab === 'fees' ? 'active' : '' ?>" id="tab-fees">
-    <div class="card">
-        <div class="card-header-bar">
-            <div>
-                <h2>Course Fee Structure</h2>
-                <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Changes apply only to new forms and future payments; existing records are never recalculated.</p>
+    <form method="post">
+        <?= csrf_field() ?>
+        <input type="hidden" name="action" value="update_fees">
+        <input type="hidden" name="active_tab" value="fees">
+
+        <div class="card">
+            <div class="card-header-bar">
+                <div>
+                    <h2>45-Day Course Fee Structure (Standard)</h2>
+                    <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Changes apply only to new forms and future enrollments; existing records keep their locked fees.</p>
+                </div>
+                <span class="badge badge-primary">Total: ₹<?= number_format(((float)($s['form_fee'] ?? 500)) + ((float)($s['joining_fee'] ?? 3500)) + ((float)($s['second_payment_amount'] ?? 4000)), 0) ?></span>
+            </div>
+
+            <div class="row4">
+                <div class="form-group">
+                    <label for="set_form_fee">Form Fee (₹)</label>
+                    <input type="number" step="1" min="0" id="set_form_fee" name="form_fee" value="<?= e($s['form_fee'] ?? '500') ?>">
+                </div>
+                <div class="form-group">
+                    <label for="set_joining_fee">Joining Fee (₹)</label>
+                    <input type="number" step="1" min="0" id="set_joining_fee" name="joining_fee" value="<?= e($s['joining_fee'] ?? '3500') ?>">
+                </div>
+                <div class="form-group">
+                    <label for="set_second_amt">Second Payment (₹)</label>
+                    <input type="number" step="1" min="0" id="set_second_amt" name="second_payment_amount" value="<?= e($s['second_payment_amount'] ?? '4000') ?>">
+                </div>
+                <div class="form-group">
+                    <label for="set_second_due">2nd Payment Due (Days)</label>
+                    <input type="number" min="0" id="set_second_due" name="second_payment_due_days" value="<?= e($s['second_payment_due_days'] ?? '10') ?>">
+                </div>
             </div>
         </div>
 
-        <form method="post" class="row4">
-            <?= csrf_field() ?>
-            <input type="hidden" name="action" value="update_fees">
-            <input type="hidden" name="active_tab" value="fees">
-
-            <div class="form-group">
-                <label for="set_form_fee">Form Fee (₹)</label>
-                <input type="number" step="0.01" min="0" id="set_form_fee" name="form_fee" value="<?= e($s['form_fee'] ?? '500') ?>">
-            </div>
-            <div class="form-group">
-                <label for="set_joining_fee">Joining Fee (₹)</label>
-                <input type="number" step="0.01" min="0" id="set_joining_fee" name="joining_fee" value="<?= e($s['joining_fee'] ?? '3500') ?>">
-            </div>
-            <div class="form-group">
-                <label for="set_second_amt">Second Payment Amount (₹)</label>
-                <input type="number" step="0.01" min="0" id="set_second_amt" name="second_payment_amount" value="<?= e($s['second_payment_amount'] ?? '4000') ?>">
-            </div>
-            <div class="form-group">
-                <label for="set_second_due">Second Payment Due (Days)</label>
-                <input type="number" min="0" id="set_second_due" name="second_payment_due_days" value="<?= e($s['second_payment_due_days'] ?? '10') ?>">
+        <div class="card">
+            <div class="card-header-bar">
+                <div>
+                    <h2>30-Day Course Fee Structure (Short-Term)</h2>
+                    <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Independent fee plan when a student chooses the 30-day course option.</p>
+                </div>
+                <span class="badge badge-purple">Total: ₹<?= number_format(((float)($s['course_30_form_fee'] ?? 500)) + ((float)($s['course_30_joining_fee'] ?? 2500)) + ((float)($s['course_30_second_payment'] ?? 3000)), 0) ?></span>
             </div>
 
-            <div class="form-actions col-full" style="justify-content: flex-end;">
-                <button class="btn" type="submit">Save Fee Settings</button>
+            <div class="row3">
+                <div class="form-group">
+                    <label for="set_30_form_fee">30-Day Form Fee (₹)</label>
+                    <input type="number" step="1" min="0" id="set_30_form_fee" name="course_30_form_fee" value="<?= e($s['course_30_form_fee'] ?? '500') ?>">
+                </div>
+                <div class="form-group">
+                    <label for="set_30_joining_fee">30-Day Joining Fee (₹)</label>
+                    <input type="number" step="1" min="0" id="set_30_joining_fee" name="course_30_joining_fee" value="<?= e($s['course_30_joining_fee'] ?? '2500') ?>">
+                </div>
+                <div class="form-group">
+                    <label for="set_30_second_amt">30-Day Second Payment (₹)</label>
+                    <input type="number" step="1" min="0" id="set_30_second_amt" name="course_30_second_payment" value="<?= e($s['course_30_second_payment'] ?? '3000') ?>">
+                </div>
             </div>
-        </form>
-    </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header-bar">
+                <div>
+                    <h2>Alumni / Completed Student Practice Rates (Tiered Per-Day)</h2>
+                    <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Applies ONLY to retired/completed students returning for extra practice days. New students must take a full course.</p>
+                </div>
+            </div>
+
+            <div class="row4">
+                <div class="form-group">
+                    <label for="set_alumni_min">Minimum Days</label>
+                    <input type="number" min="1" id="set_alumni_min" name="alumni_min_days" value="<?= e($s['alumni_min_days'] ?? '5') ?>">
+                    <small class="muted">Default: 5 days minimum</small>
+                </div>
+                <div class="form-group">
+                    <label for="set_alumni_t1">Up to 5 Days (₹/day)</label>
+                    <input type="number" step="1" min="0" id="set_alumni_t1" name="alumni_rate_tier1" value="<?= e($s['alumni_rate_tier1'] ?? '300') ?>">
+                    <small class="muted">Default: ₹300/day</small>
+                </div>
+                <div class="form-group">
+                    <label for="set_alumni_t2">6–10 Days (₹/day)</label>
+                    <input type="number" step="1" min="0" id="set_alumni_t2" name="alumni_rate_tier2" value="<?= e($s['alumni_rate_tier2'] ?? '270') ?>">
+                    <small class="muted">Default: ₹270/day</small>
+                </div>
+                <div class="form-group">
+                    <label for="set_alumni_t3">11+ Days (₹/day)</label>
+                    <input type="number" step="1" min="0" id="set_alumni_t3" name="alumni_rate_tier3" value="<?= e($s['alumni_rate_tier3'] ?? '250') ?>">
+                    <small class="muted">Default: ₹250/day</small>
+                </div>
+            </div>
+
+            <div class="form-actions" style="justify-content: flex-end; margin-top: 8px;">
+                <button class="btn" type="submit">Save All Fee Plans &amp; Alumni Rates</button>
+            </div>
+        </div>
+    </form>
 
     <!-- Per-Day Extension Charge -->
     <div class="card">
@@ -496,7 +588,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="form-group" style="margin-bottom: 0;">
                 <label for="ext_per_day">New Per-Day Charge (₹) *</label>
-                <input type="number" step="0.01" id="ext_per_day" name="per_day_charge" required placeholder="e.g. 150.00">
+                <input type="number" step="1" id="ext_per_day" name="per_day_charge" required placeholder="e.g. 150.00">
             </div>
             <div class="form-group" style="margin-bottom: 0;">
                 <label for="ext_effective">Effective From *</label>
@@ -558,12 +650,26 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <div class="form-group">
                 <label for="set_course_days">Standard Course Duration (Calendar Days) *</label>
                 <input type="number" min="1" id="set_course_days" name="course_duration_days" required value="<?= e($s['course_duration_days'] ?? '45') ?>">
-                <small class="muted">Used to auto-calculate expiry dates for new student joinings.</small>
+                <small class="muted">Used for 45-Day standard course (6 Sundays = 39 batches).</small>
+            </div>
+            <div class="form-group">
+                <label for="set_45_batches">45-Day Course Total Batches *</label>
+                <input type="number" min="1" id="set_45_batches" name="course_45_batches" required value="<?= e($s['course_45_batches'] ?? '39') ?>">
+                <small class="muted">Default: 39 batches (Double Batch: 19 double days + 1 single day).</small>
+            </div>
+            <div class="form-group">
+                <label for="set_30_batches">30-Day Course Total Batches *</label>
+                <input type="number" min="1" id="set_30_batches" name="course_30_batches" required value="<?= e($s['course_30_batches'] ?? '26') ?>">
+                <small class="muted">Default: 26 batches (Double Batch: 13 double days).</small>
             </div>
             <div class="form-group">
                 <label for="set_batch_cap">Default Batch Seat Capacity *</label>
                 <input type="number" min="1" max="100" id="set_batch_cap" name="default_batch_capacity" required value="<?= e($s['default_batch_capacity'] ?? '8') ?>">
                 <small class="muted">Pre-filled when creating a new batch in Batch Management.</small>
+                <label class="checkbox-label" style="margin-top: 8px;">
+                    <input type="checkbox" name="apply_capacity_to_all" value="1" checked>
+                    <span>Also update all existing active batches to this seat capacity</span>
+                </label>
             </div>
 
             <div class="form-actions col-full" style="justify-content: flex-end;">
@@ -634,11 +740,11 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="form-group">
                 <label for="wa_mobile_1">Admin WhatsApp Number 1 (Primary) *</label>
-                <input type="text" id="wa_mobile_1" name="wa_otp_mobile_1" required value="<?= e($s['wa_otp_mobile_1'] ?? '') ?>" placeholder="e.g. 9879200000 or 919879200000">
+                <input type="tel" id="wa_mobile_1" name="wa_otp_mobile_1" required maxlength="12" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,12)" value="<?= e($s['wa_otp_mobile_1'] ?? '') ?>" placeholder="e.g. 9879200000 or 919879200000">
             </div>
             <div class="form-group">
                 <label for="wa_mobile_2">Admin WhatsApp Number 2 (Optional)</label>
-                <input type="text" id="wa_mobile_2" name="wa_otp_mobile_2" value="<?= e($s['wa_otp_mobile_2'] ?? '') ?>" placeholder="e.g. 9879211111 or 919879211111">
+                <input type="tel" id="wa_mobile_2" name="wa_otp_mobile_2" maxlength="12" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,12)" value="<?= e($s['wa_otp_mobile_2'] ?? '') ?>" placeholder="e.g. 9879211111 or 919879211111">
             </div>
             <div class="form-group" style="align-self: center;">
                 <label class="checkbox-label" for="wa_otp_enabled">

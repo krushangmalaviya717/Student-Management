@@ -6,7 +6,7 @@ require_once __DIR__ . '/../includes/services/AttendanceService.php';
 require_once __DIR__ . '/../includes/services/ExportService.php';
 require_once __DIR__ . '/../includes/components/kpi_card.php';
 
-require_admin();
+require_permission('staff.attendance');
 
 $user = current_user();
 $error = null;
@@ -273,6 +273,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
         Payroll &amp; Salary
     </a>
+    <a href="<?= url('public/attendance_kiosk.php') ?>" class="tab-underline-btn" style="text-decoration: none;">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M18 18h3v3h-3z"/></svg>
+        Attendance Kiosk (QR)
+    </a>
 </div>
 
 <?php if ($error): ?>
@@ -343,10 +347,13 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <h2>Daily Attendance Sheet</h2>
                     <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;"><?= date('d M Y (l)', strtotime($selectedDate)) ?></p>
                 </div>
-                <button type="submit" class="btn">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                    Save Attendance
-                </button>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span class="muted" style="font-size:12px;">Admin Override: Staff mobile bhuli gaya hoi to ahiya thi jate present kari shakay chhe.</span>
+                    <button type="submit" class="btn">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                        Save Attendance
+                    </button>
+                </div>
             </div>
 
             <div class="table-wrap">
@@ -375,10 +382,20 @@ require_once __DIR__ . '/../includes/layout_header.php';
                                 ?>
                                 <tr>
                                     <td>
-                                        <div style="font-weight: 600; color: var(--text); font-size: 13.5px;"><?= e($st['name']) ?></div>
+                                        <div style="font-weight: 600; color: var(--text); font-size: 13.5px;">
+                                            <?= e($st['name']) ?>
+                                            <?php if (($st['duty_type'] ?? 'full_day') === 'half_day'): ?>
+                                                <span style="display:inline-block; margin-left:6px; padding:2px 7px; font-size:10.5px; font-weight:700; border-radius:999px; background:#FEF3C7; color:#92400E;">Half-Day Staff</span>
+                                            <?php endif; ?>
+                                        </div>
                                         <div style="font-size: 12px; color: var(--muted); margin-top: 2px;">
                                             <?= e($st['designation']) ?> &middot; <a href="tel:<?= e($st['phone']) ?>" style="color: var(--muted);"><?= e($st['phone']) ?></a>
                                         </div>
+                                        <?php if (!empty($st['shift_in_time']) || !empty($st['shift_out_time'])): ?>
+                                            <div style="font-size: 11px; color: var(--primary); margin-top: 2px;">
+                                                Shift: <?= !empty($st['shift_in_time']) ? date('h:i A', strtotime($st['shift_in_time'])) : '--' ?> – <?= !empty($st['shift_out_time']) ? date('h:i A', strtotime($st['shift_out_time'])) : '--' ?>
+                                            </div>
+                                        <?php endif; ?>
                                     </td>
                                     <td>
                                         <span style="font-size: 12.5px; color: var(--text-body);"><?= e($st['batches_str']) ?></span>
@@ -416,9 +433,9 @@ require_once __DIR__ . '/../includes/layout_header.php';
                                     </td>
                                     <td>
                                         <div style="display: flex; gap: 6px; align-items: center;">
-                                            <input type="time" name="attendance[<?= $st['id'] ?>][check_in_time]" value="<?= e($att['check_in_time'] ?? '') ?>" title="Check-In Time" style="width: 110px; height: 32px; font-size: 12px; padding: 4px 8px;">
+                                            <input type="time" id="checkin_<?= $st['id'] ?>" name="attendance[<?= $st['id'] ?>][check_in_time]" value="<?= e(!empty($att['check_in_time']) ? substr($att['check_in_time'], 0, 5) : '') ?>" data-shift-in="<?= e(!empty($st['shift_in_time']) ? substr($st['shift_in_time'], 0, 5) : '') ?>" title="Check-In Time" style="width: 110px; height: 32px; font-size: 12px; padding: 4px 8px;">
                                             <span class="muted">-</span>
-                                            <input type="time" name="attendance[<?= $st['id'] ?>][check_out_time]" value="<?= e($att['check_out_time'] ?? '') ?>" title="Check-Out Time" style="width: 110px; height: 32px; font-size: 12px; padding: 4px 8px;">
+                                            <input type="time" id="checkout_<?= $st['id'] ?>" name="attendance[<?= $st['id'] ?>][check_out_time]" value="<?= e(!empty($att['check_out_time']) ? substr($att['check_out_time'], 0, 5) : '') ?>" data-shift-out="<?= e(!empty($st['shift_out_time']) ? substr($st['shift_out_time'], 0, 5) : '') ?>" title="Check-Out Time" style="width: 110px; height: 32px; font-size: 12px; padding: 4px 8px;">
                                         </div>
                                     </td>
                                     <td>
@@ -438,6 +455,17 @@ require_once __DIR__ . '/../includes/layout_header.php';
         var wrap = document.getElementById('halfday_wrap_' + staffId);
         if (wrap) {
             wrap.style.display = (status === 'half_day') ? 'block' : 'none';
+        }
+        var inEl = document.getElementById('checkin_' + staffId);
+        var outEl = document.getElementById('checkout_' + staffId);
+        if (inEl && outEl) {
+            if (status === 'present') {
+                if (!inEl.value && inEl.dataset.shiftIn) inEl.value = inEl.dataset.shiftIn;
+                if (!outEl.value && outEl.dataset.shiftOut) outEl.value = outEl.dataset.shiftOut;
+            } else if (status === 'absent' || status === 'paid_leave' || status === 'holiday') {
+                inEl.value = '';
+                outEl.value = '';
+            }
         }
     }
     </script>

@@ -4,11 +4,14 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/queue_engine.php';
 require_once __DIR__ . '/../includes/payment_engine.php';
 require_once __DIR__ . '/../includes/services/StudentService.php';
-require_admin();
+require_once __DIR__ . '/../includes/services/CoursePlanService.php';
+require_permission('students.create');
 
+CoursePlanService::ensureSchema();
 $pdo = db();
 $batches = $pdo->query("SELECT * FROM batches WHERE is_active = 1 ORDER BY start_time")->fetchAll();
 $fields = StudentService::getFormFieldConfig();
+$coursePlans = CoursePlanService::getCoursePlans();
 $error = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -34,12 +37,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $anyBatch = isset($_POST['any_batch']) ? 1 : 0;
         $preferredBatch = $anyBatch ? null : ($_POST['preferred_batch_id'] ?: null);
+        $isDoubleBatch = 0;
+        $secondaryAnyBatch = 0;
+        $secondaryBatch = null;
 
-        // Snapshot currently active course fee rates into student profile permanently
-        $snapFormFee = (float)get_setting('form_fee', 500);
-        $snapJoiningFee = (float)get_setting('joining_fee', 3500);
-        $snapSecondPayment = (float)get_setting('second_payment_amount', 4000);
-        $snapTotalCourseFee = $snapFormFee + $snapJoiningFee + $snapSecondPayment;
+        // Snapshot selected course plan (30 days or 45 days) permanently into student record
+        $selectedDays = (int)($_POST['course_duration_days'] ?? get_setting('course_duration_days', 45));
+        $plan = CoursePlanService::getPlan($selectedDays);
+        $snapFormFee = $plan['form_fee'];
+        $snapJoiningFee = $plan['joining_fee'];
+        $snapSecondPayment = $plan['second_payment'];
+        $snapTotalCourseFee = $plan['total_fee'];
 
         $pdo->beginTransaction();
         $formNo = generate_form_no();
@@ -48,9 +56,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 (form_no, form_submit_date, form_status, surname, first_name, father_husband_name, name, age, student_mobile,
                  husband_father_mobile, home_mobile, education, address,
                  knows_sewing, previous_sewing_work, hear_about_us, guardian_signature_name, guardian_relation,
-                 preferred_batch_id, any_batch, photo_path, status, created_by,
+                 preferred_batch_id, any_batch, is_double_batch, secondary_batch_id, secondary_any_batch, course_duration_days, course_total_batches,
+                 photo_path, status, created_by,
                  form_fee_amount, joining_fee_amount, second_payment_amount, total_course_fee)
-             VALUES (?, NOW(), 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?,
+             VALUES (?, NOW(), 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?,
                  ?, ?, ?, ?)"
         );
         $stmt->execute([
@@ -72,6 +81,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $data['guardian_relation'],
             $preferredBatch,
             $anyBatch,
+            $isDoubleBatch,
+            $secondaryBatch,
+            $secondaryAnyBatch,
+            $plan['days'],
+            $plan['total_batches'],
             $photoPath,
             current_user()['id'],
             $snapFormFee,
@@ -312,18 +326,18 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <div class="row3 form-group">
             <div>
                 <label for="reg_mobile">Student Mobile <?= $fields['student_mobile']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="tel" id="reg_mobile" name="student_mobile" <?= $fields['student_mobile']['required'] ? 'required' : '' ?> value="<?= e($_POST['student_mobile'] ?? '') ?>">
+                <input type="tel" id="reg_mobile" name="student_mobile" maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" <?= $fields['student_mobile']['required'] ? 'required' : '' ?> value="<?= e($_POST['student_mobile'] ?? '') ?>">
             </div>
             <?php if ($fields['father_mobile']['visible']): ?>
             <div>
                 <label for="reg_guardian_mobile">Husband / Father Mobile <?= $fields['father_mobile']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="tel" id="reg_guardian_mobile" name="husband_father_mobile" <?= $fields['father_mobile']['required'] ? 'required' : '' ?> value="<?= e($_POST['husband_father_mobile'] ?? '') ?>">
+                <input type="tel" id="reg_guardian_mobile" name="husband_father_mobile" maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" <?= $fields['father_mobile']['required'] ? 'required' : '' ?> value="<?= e($_POST['husband_father_mobile'] ?? '') ?>">
             </div>
             <?php endif; ?>
             <?php if ($fields['home_mobile']['visible']): ?>
             <div>
                 <label for="reg_home_mobile">Home Mobile <?= $fields['home_mobile']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="tel" id="reg_home_mobile" name="home_mobile" <?= $fields['home_mobile']['required'] ? 'required' : '' ?> value="<?= e($_POST['home_mobile'] ?? '') ?>">
+                <input type="tel" id="reg_home_mobile" name="home_mobile" maxlength="10" pattern="\d{10}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" <?= $fields['home_mobile']['required'] ? 'required' : '' ?> value="<?= e($_POST['home_mobile'] ?? '') ?>">
             </div>
             <?php endif; ?>
         </div>
@@ -378,7 +392,25 @@ require_once __DIR__ . '/../includes/layout_header.php';
         </div>
         <?php endif; ?>
 
-        <div class="section-title">Batch Preference <span class="req-star">*</span></div>
+        <div class="section-title">Course Plan &amp; Batch Preference <span class="req-star">*</span></div>
+        <div class="form-group">
+            <label style="margin-bottom: 8px;">Select Course Duration &amp; Fee Plan <span class="req-star">*</span></label>
+            <?php $selCourseDays = (int)($_POST['course_duration_days'] ?? get_setting('course_duration_days', 45)); ?>
+            <div class="radio-pill-grid" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 10px;">
+                <?php foreach ($coursePlans as $cDays => $cp): ?>
+                <label class="radio-pill-option" style="flex-direction: column; align-items: flex-start; padding: 12px 14px; gap: 4px; height: auto;">
+                    <div style="display:flex; align-items:center; gap:8px; width:100%;">
+                        <input type="radio" name="course_duration_days" value="<?= (int)$cDays ?>" <?= $selCourseDays === (int)$cDays ? 'checked' : '' ?> onchange="updateCoursePlanPreview()">
+                        <span style="font-weight: 700; font-size: 14px;"><?= e($cp['label']) ?> (<?= (int)$cp['total_batches'] ?> Batches)</span>
+                    </div>
+                    <div class="muted" style="font-size: 11.5px; padding-left: 24px;">
+                        Total: <strong>₹<?= number_format($cp['total_fee'], 0) ?></strong> (Form ₹<?= number_format($cp['form_fee'], 0) ?> + Join ₹<?= number_format($cp['joining_fee'], 0) ?> + 2nd ₹<?= number_format($cp['second_payment'], 0) ?>)
+                    </div>
+                </label>
+                <?php endforeach; ?>
+            </div>
+        </div>
+
         <div class="row form-group" style="align-items: center;">
             <div>
                 <label for="batchSelect">Preferred Batch</label>
@@ -429,7 +461,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </div>
             <div>
                 <label for="reg_ref_mobile">Reference Mobile No. <?= $fields['referral']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="tel" id="reg_ref_mobile" name="reference_mobile" <?= $fields['referral']['required'] ? 'required' : '' ?> value="<?= e($_POST['reference_mobile'] ?? '') ?>" placeholder="Reference mobile number">
+                <input type="tel" id="reg_ref_mobile" name="reference_mobile" maxlength="10" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,10)" <?= $fields['referral']['required'] ? 'required' : '' ?> value="<?= e($_POST['reference_mobile'] ?? '') ?>" placeholder="Reference mobile number">
             </div>
         </div>
         <?php endif; ?>
@@ -615,7 +647,38 @@ function updateFullNamePreview() {
     if (preview) preview.textContent = full || '-';
     if (hidden) hidden.value = full;
 }
-document.addEventListener('DOMContentLoaded', updateFullNamePreview);
+document.addEventListener('DOMContentLoaded', function() {
+    updateFullNamePreview();
+    updateCoursePlanPreview();
+    toggleDoubleBatch(document.getElementById('is_double_batch')?.checked || false);
+});
+
+var coursePlansData = <?= json_encode($coursePlans) ?>;
+function toggleAnyBatch(checked) {
+    var batchSel = document.getElementById('batchSelect');
+    if (batchSel) batchSel.disabled = checked;
+}
+function toggleDoubleBatch(checked) {
+    var box = document.getElementById('doubleBatchBox');
+    if (box) box.style.display = checked ? 'block' : 'none';
+    updateCoursePlanPreview();
+}
+function updateCoursePlanPreview() {
+    var el = document.querySelector('input[name="course_duration_days"]:checked');
+    var days = el ? parseInt(el.value, 10) : 45;
+    var plan = coursePlansData[days] || Object.values(coursePlansData)[0];
+    if (!plan) return;
+    var totalBatches = parseInt(plan.total_batches, 10) || 39;
+    var doubleDays = Math.floor(totalBatches / 2);
+    var singleDays = totalBatches % 2;
+    var summary = document.getElementById('doubleBatchSummaryText');
+    if (summary) {
+        summary.innerHTML = '<strong>Double Batch Schedule (' + totalBatches + ' Total Batches):</strong><br>' +
+            doubleDays + ' Working Days (2 batches/day)' +
+            (singleDays > 0 ? ' + ' + singleDays + ' Final Day (1 batch)' : '') +
+            ' — Sundays excluded.';
+    }
+}
 
 function closeCropModal() {
     cropModal.style.display = 'none';

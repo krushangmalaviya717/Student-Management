@@ -4,6 +4,19 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/course_engine.php';
 require_login();
 
+if (!has_permission('dashboard.view')) {
+    $pageTitle = 'Welcome';
+    require_once __DIR__ . '/../includes/layout_header.php';
+    $u = current_user();
+    echo '<div class="card" style="max-width:560px;margin:32px auto;text-align:center;padding:32px 24px;">';
+    echo '<h2 style="margin:0 0 8px;">Welcome, ' . e($u['name']) . '</h2>';
+    echo '<p class="muted" style="margin:0 0 12px;">Role: <strong>' . e($u['role_display']) . '</strong></p>';
+    echo '<p class="muted" style="margin:0;">Use the navigation menu on the left to access your permitted modules.</p>';
+    echo '</div>';
+    require_once __DIR__ . '/../includes/layout_footer.php';
+    exit;
+}
+
 $pdo = db();
 
 // ---- KPI cards (single aggregated query for student metrics) ----
@@ -33,7 +46,12 @@ $batches = $pdo->query("SELECT * FROM batches WHERE is_active = 1 ORDER BY start
 
 $activeByBatch = [];
 foreach ($pdo->query("SELECT joined_batch_id, COUNT(*) AS cnt FROM students WHERE status IN ('active','extended') AND joined_batch_id IS NOT NULL GROUP BY joined_batch_id") as $r) {
-    $activeByBatch[(int)$r['joined_batch_id']] = (int)$r['cnt'];
+    $bid = (int)$r['joined_batch_id'];
+    $activeByBatch[$bid] = ($activeByBatch[$bid] ?? 0) + (int)$r['cnt'];
+}
+foreach ($pdo->query("SELECT secondary_batch_id, COUNT(*) AS cnt FROM students WHERE status IN ('active','extended') AND is_double_batch = 1 AND secondary_batch_id IS NOT NULL GROUP BY secondary_batch_id") as $r) {
+    $bid = (int)$r['secondary_batch_id'];
+    $activeByBatch[$bid] = ($activeByBatch[$bid] ?? 0) + (int)$r['cnt'];
 }
 
 $waitingByBatch = [];
@@ -130,12 +148,16 @@ a.badge:hover {
 <div class="page-header">
     <p class="page-header-subtitle">Live overview of batch capacity, waiting queues, upcoming expiries, and pending invoices.</p>
     <div class="action-group">
+        <?php if (has_permission('students.waiting_list')): ?>
         <a href="<?= url('public/waiting_list.php') ?>" class="btn btn-sm btn-secondary">Waiting Queue</a>
-        <?php if (is_admin_or_above()): ?>
+        <?php endif; ?>
+        <?php if (has_permission('holidays.manage')): ?>
         <a href="<?= url('public/holidays.php') ?>" class="btn btn-sm btn-secondary">Declare Holiday</a>
         <?php endif; ?>
+        <?php if (has_permission('reports.view') || has_permission('dashboard.financial_kpis')): ?>
         <a href="<?= url('public/reports.php?report=pending_payments') ?>" class="btn btn-sm btn-secondary">Pending Payments</a>
-        <?php if (is_admin_or_above()): ?>
+        <?php endif; ?>
+        <?php if (has_permission('students.create')): ?>
         <a href="<?= url('public/student_register.php') ?>" class="btn btn-sm">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             <span>New Registration</span>
@@ -303,7 +325,7 @@ a.badge:hover {
                 <tr>
                     <td colspan="7" class="muted" style="text-align: center; padding: 28px;">
                         No active batches configured.
-                        <?php if (is_admin_or_above()): ?>
+                        <?php if (has_permission('batches.manage')): ?>
                             <a href="<?= url('public/batches.php') ?>" style="margin-left: 6px; font-weight: 600;">Add Batch &rarr;</a>
                         <?php endif; ?>
                     </td>

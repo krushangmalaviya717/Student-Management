@@ -25,6 +25,83 @@
     document.addEventListener('keydown', function (e) {
         if (e.key === 'Escape') closeSidebar();
     });
+
+    // Enforce whole-integer amounts and prevent accidental mouse-wheel changes on number inputs
+    document.querySelectorAll('input[type="number"]').forEach(function (numInp) {
+        numInp.addEventListener('wheel', function () {
+            if (document.activeElement === numInp) {
+                numInp.blur();
+            }
+        }, { passive: true });
+        if (numInp.getAttribute('step') === '1') {
+            numInp.addEventListener('keydown', function (e) {
+                if (e.key === '.' || e.key === ',') {
+                    e.preventDefault();
+                }
+            });
+            numInp.addEventListener('input', function () {
+                if (this.value && this.value.indexOf('.') !== -1) {
+                    this.value = String(Math.round(parseFloat(this.value) || 0));
+                }
+            });
+        }
+    });
+
+    // Global Live Search (debounced fetch + partial DOM swap, preserves input focus)
+    var searchInputs = document.querySelectorAll('input[data-live-search]');
+    searchInputs.forEach(function (inp) {
+        var form = inp.closest('form');
+        var target = document.getElementById('liveSearchResults');
+        if (!form || !target) return;
+
+        var timer = null;
+        var activeCtrl = null;
+
+        inp.addEventListener('input', function () {
+            clearTimeout(timer);
+            timer = setTimeout(function () {
+                if (activeCtrl) activeCtrl.abort();
+                activeCtrl = new AbortController();
+
+                var fd = new FormData(form);
+                var params = new URLSearchParams();
+                fd.forEach(function (val, key) {
+                    if (key !== 'page') params.append(key, val);
+                });
+
+                var action = form.getAttribute('action') || window.location.pathname;
+                if (action === '?') action = window.location.pathname;
+                var url = action + (action.indexOf('?') === -1 ? '?' : '&') + params.toString();
+
+                target.style.opacity = '0.6';
+                target.style.transition = 'opacity 0.12s ease';
+
+                fetch(url, { signal: activeCtrl.signal, headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                    .then(function (r) { return r.text(); })
+                    .then(function (html) {
+                        var doc = new DOMParser().parseFromString(html, 'text/html');
+                        var newTarget = doc.getElementById('liveSearchResults');
+                        if (newTarget) {
+                            target.innerHTML = newTarget.innerHTML;
+                        }
+                        var curTotal = document.getElementById('liveSearchTotal');
+                        var newTotal = doc.getElementById('liveSearchTotal');
+                        if (curTotal && newTotal) {
+                            curTotal.innerHTML = newTotal.innerHTML;
+                        }
+                        if (window.history && window.history.replaceState) {
+                            window.history.replaceState(null, '', url);
+                        }
+                    })
+                    .catch(function (err) {
+                        if (err.name !== 'AbortError') console.error('Live search error:', err);
+                    })
+                    .finally(function () {
+                        target.style.opacity = '1';
+                    });
+            }, 250);
+        });
+    });
 })();
 </script>
 </body>

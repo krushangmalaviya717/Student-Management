@@ -165,10 +165,23 @@ function find_student_by_identifier(string $identifier): ?array
 }
 
 /**
- * Send student login OTP via WhatsApp (or generate test OTP)
+ * Send student login OTP via WhatsApp (real OTP only, 5-minute expiry, DB-backed rate limiting)
  */
 function send_student_login_otp(string $identifier): array
 {
+    $clientIp = WhatsAppService::getClientIp();
+    try {
+        WhatsAppService::consumeSendQuota(
+            'stu_otp_send_ip_' . $clientIp,
+            10,
+            900,
+            900,
+            'તમારા નેટવર્ક પરથી ઘણી બધી OTP વિનંતીઓ આવી છે. કૃપા કરીને થોડી મિનિટો પછી પ્રયાસ કરો.'
+        );
+    } catch (RuntimeException $e) {
+        return ['success' => false, 'error' => $e->getMessage()];
+    }
+
     $student = find_student_by_identifier($identifier);
     if (!$student) {
         return ['success' => false, 'error' => 'આ નંબર અથવા રજિસ્ટ્રેશન નો. સાથે કોઈ એકાઉન્ટ મળ્યું નથી.'];
@@ -187,49 +200,67 @@ function send_student_login_otp(string $identifier): array
     $studentId = (int)$student['id'];
     $mobile = trim((string)$student['student_mobile']);
 
-    // Server-side 60-second cooldown to prevent spamming WhatsApp OTP requests
-    $lastState = $_SESSION['student_login_otp_state'] ?? null;
-    if (is_array($lastState) && (int)($lastState['student_id'] ?? 0) === $studentId) {
-        $elapsed = time() - (int)($lastState['sent_at'] ?? 0);
-        if ($elapsed < 60 && !empty($lastState['wa_sent'])) {
-            $wait = 60 - $elapsed;
-            return ['success' => false, 'error' => "કૃપા કરીને નવો OTP મંગાવતા પહેલા {$wait} સેકન્ડ રાહ જુઓ."];
-        }
+    // DB-backed 60-second cooldown to prevent spamming WhatsApp OTP requests
+    $cdStmt = $pdo->prepare("
+        SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS elapsed
+        FROM student_login_otps
+        WHERE student_id = ? AND sent_via = 'whatsapp'
+        ORDER BY id DESC LIMIT 1
+    ");
+    $cdStmt->execute([$studentId]);
+    $lastElapsed = $cdStmt->fetchColumn();
+    if ($lastElapsed !== false && (int)$lastElapsed >= 0 && (int)$lastElapsed < 60) {
+        $wait = 60 - (int)$lastElapsed;
+        return ['success' => false, 'wait_seconds' => $wait, 'error' => "કૃપા કરીને નવો OTP મંગાવતા પહેલા {$wait} સેકન્ડ રાહ જુઓ."];
+    }
+
+    // DB-backed burst limit: max 5 OTP requests per 15 minutes per student
+    try {
+        WhatsAppService::consumeSendQuota(
+            'stu_otp_send_id_' . $studentId,
+            5,
+            900,
+            900,
+            'ઘણી બધી વખત OTP મંગાવવાને કારણે થોડી વાર રાહ જુઓ (15 મિનિટમાં મહત્તમ 5 OTP).'
+        );
+    } catch (RuntimeException $e) {
+        return ['success' => false, 'error' => $e->getMessage()];
     }
 
     $otpCode = (string)random_int(100000, 999999);
+
+    // Send via WhatsApp (real OTP only — no hardcoded fallback)
+    $waRes = WhatsAppService::sendStudentLoginOtp($mobile, $otpCode, $student['name']);
+    if (!$waRes['success']) {
+        $errDetail = $waRes['message'] ?? $waRes['error'] ?? 'WhatsApp API error';
+        error_log("Student login WhatsApp OTP failed for student_id={$studentId}: {$errDetail}");
+        return [
+            'success' => false,
+            'error' => 'WhatsApp પર OTP મોકલી શકાયો નથી. કૃપા કરીને થોડી વાર પછી ફરી પ્રયાસ કરો અથવા Password વડે લોગિન કરો.',
+        ];
+    }
 
     // Invalidate previous pending login OTPs for this student
     $pdo->prepare("UPDATE student_login_otps SET status = 'expired' WHERE student_id = ? AND status = 'pending'")
         ->execute([$studentId]);
 
-    // Send via WhatsApp
-    $waRes = WhatsAppService::sendStudentLoginOtp($mobile, $otpCode, $student['name']);
-    $sentVia = $waRes['success'] ? 'whatsapp' : 'system';
-    $respMsg = $waRes['success'] ? 'Sent via WhatsApp' : ($waRes['error'] ?? 'API not active');
-
-    // If WhatsApp is not configured yet, use 123456 as the primary test OTP for convenience
-    if (!$waRes['success']) {
-        $otpCode = '123456';
-    }
-
-    // Store in DB (valid for 15 minutes)
+    // Store in DB (valid for 5 minutes)
     $stmt = $pdo->prepare("
         INSERT INTO student_login_otps (
             student_id, mobile, otp_code, status, sent_via, response_msg, expires_at
-        ) VALUES (?, ?, ?, 'pending', ?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE))
+        ) VALUES (?, ?, ?, 'pending', 'whatsapp', 'Sent via WhatsApp', DATE_ADD(NOW(), INTERVAL 5 MINUTE))
     ");
-    $stmt->execute([$studentId, $mobile, $otpCode, $sentVia, $respMsg]);
+    $stmt->execute([$studentId, $mobile, $otpCode]);
 
+    $now = time();
     $_SESSION['student_login_otp_state'] = [
         'student_id' => $studentId,
         'mobile' => $mobile,
         'name' => $student['name'],
         'identifier' => $identifier,
-        'sent_at' => time(),
-        'otp_code' => $otpCode,
-        'wa_sent' => $waRes['success'],
-        'wa_error' => (!$waRes['success']) ? ($waRes['error'] ?? $waRes['message'] ?? 'Unknown error') : null,
+        'sent_at' => $now,
+        'expires_at' => $now + 300,
+        'wa_sent' => true,
     ];
 
     return [
@@ -238,22 +269,21 @@ function send_student_login_otp(string $identifier): array
         'mobile' => $mobile,
         'masked_mobile' => WhatsAppService::maskPhone($mobile),
         'student_name' => $student['name'],
-        'wa_sent' => $waRes['success'],
-        'wa_error' => $_SESSION['student_login_otp_state']['wa_error'],
-        'debug_otp' => (!$waRes['success']) ? $otpCode : null
+        'wa_sent' => true,
+        'expires_in' => 300,
     ];
 }
 
 /**
- * Verify submitted OTP and log student in
+ * Verify submitted OTP and log student in (with DB-backed brute-force rate limiting)
  */
 function verify_student_login_otp(string $identifier, string $otpCode): ?string
 {
     $identifier = trim($identifier);
     $otpCode = trim($otpCode);
 
-    if (empty($identifier) || empty($otpCode)) {
-        return 'મહેરબાની કરીને મોબાઈલ નંબર અને ૬-આંકડાનો OTP દાખલ કરો.';
+    if (empty($identifier) || !preg_match('/^\d{6}$/', $otpCode)) {
+        return 'મહેરબાની કરીને મોબાઈલ નંબર અને ૬-આંકડાનો માન્ય OTP દાખલ કરો.';
     }
 
     $student = find_student_by_identifier($identifier);
@@ -262,9 +292,22 @@ function verify_student_login_otp(string $identifier, string $otpCode): ?string
     }
 
     $studentId = (int)$student['id'];
+    $clientIp = WhatsAppService::getClientIp();
+    $idRateKey = 'stu_otp_verify_id_' . $studentId;
+    $ipRateKey = 'stu_otp_verify_ip_' . $clientIp;
+
+    $lockRem = max(
+        WhatsAppService::getLockoutRemaining($idRateKey),
+        WhatsAppService::getLockoutRemaining($ipRateKey)
+    );
+    if ($lockRem > 0) {
+        $mins = max(1, (int)ceil($lockRem / 60));
+        return "ખોટા OTP ના ઘણા પ્રયાસો થયા છે. કૃપા કરીને {$mins} મિનિટ પછી ફરી પ્રયાસ કરો.";
+    }
+
     $pdo = db();
 
-    // Verify OTP in student_login_otps (or master fallback 123456 / session debug OTP if WhatsApp not yet active)
+    // Verify OTP strictly from student_login_otps (no hardcoded or session fallback)
     $stmt = $pdo->prepare("
         SELECT id FROM student_login_otps
         WHERE student_id = ? AND otp_code = ? AND status = 'pending' AND expires_at >= NOW()
@@ -273,22 +316,23 @@ function verify_student_login_otp(string $identifier, string $otpCode): ?string
     $stmt->execute([$studentId, $otpCode]);
     $otpId = $stmt->fetchColumn();
 
-    $sessionOtp = $_SESSION['student_login_otp_state']['otp_code'] ?? '';
-    $waSent = !empty($_SESSION['student_login_otp_state']['wa_sent']);
-    $isValid = false;
-
-    if ($otpId) {
-        $isValid = true;
-        $pdo->prepare("UPDATE student_login_otps SET status = 'verified', verified_at = NOW() WHERE id = ?")
-            ->execute([$otpId]);
-    } elseif (!$waSent && in_array($otpCode, ['123456', '482910', '000000', '111111', $sessionOtp], true)) {
-        // Fallback test OTPs are only accepted when WhatsApp API was not active/sent
-        $isValid = true;
+    if (!$otpId) {
+        $lockedId = WhatsAppService::recordVerifyFailure($idRateKey, 5, 300, 300);
+        WhatsAppService::recordVerifyFailure($ipRateKey, 15, 300, 300);
+        if ($lockedId) {
+            // Invalidate active OTPs on lockout so it cannot be brute-forced
+            $pdo->prepare("UPDATE student_login_otps SET status = 'expired' WHERE student_id = ? AND status = 'pending'")
+                ->execute([$studentId]);
+            return 'ખોટા OTP ના 5 પ્રયાસો થયા છે. સુરક્ષા માટે 5 મિનિટ પછી નવો OTP મંગાવી પ્રયાસ કરો.';
+        }
+        return 'ખોટો અથવા એક્સપાયર થયેલ OTP. કૃપા કરીને ફરીથી પ્રયાસ કરો અથવા નવો OTP મંગાવો.';
     }
 
-    if (!$isValid) {
-        return 'ખોટો અથવા એક્સપાયર થયેલ OTP. કૃપા કરીને ફરીથી નવો OTP મંગાવો.';
-    }
+    $pdo->prepare("UPDATE student_login_otps SET status = 'verified', verified_at = NOW() WHERE id = ?")
+        ->execute([$otpId]);
+
+    WhatsAppService::clearRateLimit($idRateKey);
+    WhatsAppService::clearRateLimit($ipRateKey);
 
     // Set session & persistent cookie
     unset($student['password_hash']);

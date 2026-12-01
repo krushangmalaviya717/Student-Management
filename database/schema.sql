@@ -157,12 +157,66 @@ CREATE TABLE IF NOT EXISTS students (
     second_payment_amount DECIMAL(10,2) DEFAULT NULL,
     total_course_fee DECIMAL(10,2) DEFAULT NULL,
 
+    -- Course Plan & Double Batch Options
+    course_duration_days INT UNSIGNED NOT NULL DEFAULT 45,
+    course_total_batches INT UNSIGNED NOT NULL DEFAULT 39,
+    is_double_batch TINYINT(1) NOT NULL DEFAULT 0,
+    secondary_batch_id INT UNSIGNED DEFAULT NULL,
+    secondary_any_batch TINYINT(1) NOT NULL DEFAULT 0,
+    course_cycle INT UNSIGNED NOT NULL DEFAULT 1,
+
     FOREIGN KEY (preferred_batch_id) REFERENCES batches(id),
     FOREIGN KEY (joined_batch_id) REFERENCES batches(id),
+    FOREIGN KEY (secondary_batch_id) REFERENCES batches(id),
     FOREIGN KEY (created_by) REFERENCES users(id),
     INDEX idx_students_name (name),
     INDEX idx_students_mobile (student_mobile),
     INDEX idx_students_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Course enrollment history (preserves previous full course cycles when alumni re-enroll)
+CREATE TABLE IF NOT EXISTS student_course_enrollments (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT UNSIGNED NOT NULL,
+    cycle_number INT UNSIGNED NOT NULL DEFAULT 1,
+    course_duration_days INT UNSIGNED NOT NULL DEFAULT 45,
+    course_total_batches INT UNSIGNED NOT NULL DEFAULT 39,
+    is_double_batch TINYINT(1) NOT NULL DEFAULT 0,
+    primary_batch_id INT UNSIGNED DEFAULT NULL,
+    secondary_batch_id INT UNSIGNED DEFAULT NULL,
+    entry_date DATE DEFAULT NULL,
+    base_expiry_date DATE DEFAULT NULL,
+    final_expiry_date DATE DEFAULT NULL,
+    form_fee_amount DECIMAL(10,2) DEFAULT NULL,
+    joining_fee_amount DECIMAL(10,2) DEFAULT NULL,
+    second_payment_amount DECIMAL(10,2) DEFAULT NULL,
+    total_course_fee DECIMAL(10,2) DEFAULT NULL,
+    status ENUM('active','completed','cancelled') NOT NULL DEFAULT 'completed',
+    completed_at DATETIME DEFAULT NULL,
+    notes VARCHAR(255) DEFAULT NULL,
+    created_by INT UNSIGNED DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_sce_student (student_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Alumni extra-days / batch practice bookings (only for completed students)
+CREATE TABLE IF NOT EXISTS alumni_practice_bookings (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT UNSIGNED NOT NULL,
+    batch_id INT UNSIGNED NOT NULL,
+    days_count INT UNSIGNED NOT NULL,
+    rate_per_day DECIMAL(10,2) NOT NULL,
+    total_amount DECIMAL(10,2) NOT NULL,
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    payment_id INT UNSIGNED DEFAULT NULL,
+    notes VARCHAR(255) DEFAULT NULL,
+    created_by INT UNSIGNED DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY (batch_id) REFERENCES batches(id),
+    INDEX idx_apb_student (student_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ---------------------------------------------------------
@@ -387,7 +441,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- 21. STAFF
-CREATE TABLE IF NOT EXISTS staff (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id INT UNSIGNED DEFAULT NULL, name VARCHAR(150) NOT NULL, phone VARCHAR(20) NOT NULL, email VARCHAR(150) DEFAULT NULL, designation VARCHAR(100) NOT NULL DEFAULT 'Teacher', specialization VARCHAR(150) DEFAULT NULL, joining_date DATE DEFAULT NULL, salary DECIMAL(10,2) NOT NULL DEFAULT 0.00, salary_type ENUM('monthly','per_day','per_hour') NOT NULL DEFAULT 'monthly', address TEXT DEFAULT NULL, emergency_contact VARCHAR(20) DEFAULT NULL, status ENUM('active','inactive') NOT NULL DEFAULT 'active', notes TEXT DEFAULT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS staff (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, user_id INT UNSIGNED DEFAULT NULL, name VARCHAR(150) NOT NULL, phone VARCHAR(20) NOT NULL, email VARCHAR(150) DEFAULT NULL, designation VARCHAR(100) NOT NULL DEFAULT 'Teacher', specialization VARCHAR(150) DEFAULT NULL, joining_date DATE DEFAULT NULL, salary DECIMAL(10,2) NOT NULL DEFAULT 0.00, salary_type ENUM('monthly','per_day','per_hour') NOT NULL DEFAULT 'monthly', duty_type ENUM('full_day','half_day') NOT NULL DEFAULT 'full_day', shift_in_time TIME DEFAULT NULL, shift_out_time TIME DEFAULT NULL, punch_pin VARCHAR(10) DEFAULT NULL, punch_device_token VARCHAR(64) DEFAULT NULL, address TEXT DEFAULT NULL, emergency_contact VARCHAR(20) DEFAULT NULL, status ENUM('active','inactive') NOT NULL DEFAULT 'active', notes TEXT DEFAULT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 CREATE TABLE IF NOT EXISTS staff_batches (id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, staff_id INT UNSIGNED NOT NULL, batch_id INT UNSIGNED NOT NULL, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE KEY uq_staff_batch (staff_id, batch_id), FOREIGN KEY (staff_id) REFERENCES staff(id) ON DELETE CASCADE, FOREIGN KEY (batch_id) REFERENCES batches(id) ON DELETE CASCADE) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS staff_attendance (

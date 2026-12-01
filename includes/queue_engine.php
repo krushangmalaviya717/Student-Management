@@ -112,10 +112,11 @@ function get_batch_queue(int $batchId): array
     $stmtAct = $pdo->prepare(
         "SELECT id, name, final_expiry_date
          FROM students
-         WHERE joined_batch_id = ? AND status IN ('active','extended')
+         WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))
+           AND status IN ('active','extended')
          ORDER BY final_expiry_date ASC"
     );
-    $stmtAct->execute([$batchId]);
+    $stmtAct->execute([$batchId, $batchId]);
     $activeStudents = $stmtAct->fetchAll();
 
     // 2. Count active students whose expiry date is upcoming (>= today)
@@ -196,7 +197,8 @@ function get_batch_queue(int $batchId): array
             $baseVac = $seatVacancies[$prevIndex] ?? end($seatVacancies) ?: [
                 'date' => $earliestAvailableDate, 'is_currently_vacant' => true, 'batch_passed_today' => $isBatchPassedToday, 'batch_start_time' => $batchStartTime, 'vacating_student_name' => null, 'vacating_student_last_day' => null, 'days_until_vacancy' => ($isBatchPassedToday ? 1 : 0)
             ];
-            $openDate = (new DateTime($baseVac['date']))->modify('+45 days')->format('Y-m-d');
+            $lastDayProj = CoursePlanService::calculateBaseExpiry($baseVac['date'], 45, false);
+            $openDate = CoursePlanService::addWorkingDays((new DateTime($lastDayProj))->modify('+1 day')->format('Y-m-d'), 1);
             $todayDt = new DateTime($today);
             $openDt = new DateTime($openDate);
             $daysUntil = max(0, (int)$todayDt->diff($openDt)->format('%r%a'));
@@ -327,10 +329,11 @@ function recalculate_expected_joining_dates(int $batchId): void
     // Soonest-expiring active students give the projected vacancy dates.
     $stmt = $pdo->prepare(
         "SELECT final_expiry_date FROM students
-         WHERE joined_batch_id = ? AND status IN ('active','extended')
+         WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))
+           AND status IN ('active','extended')
          ORDER BY final_expiry_date ASC"
     );
-    $stmt->execute([$batchId]);
+    $stmt->execute([$batchId, $batchId]);
     $activeExpiries = array_column($stmt->fetchAll(), 'final_expiry_date');
 
     // Filter valid future expiries. Any active student whose expiry date is in the past (< today)
@@ -383,10 +386,11 @@ function recalculate_expected_joining_dates(int $batchId): void
         if (isset($projectedDates[$i])) {
             $seatDate = $projectedDates[$i];
         } else {
-            // If queue length exceeds available projected seats, project rolling cycles of 45 days:
+            // If queue length exceeds available projected seats, project rolling cycles (39 batches, Sundays excluded):
             $prevCycleIndex = max(0, $i - max(1, $capacity));
             $baseSeatDate = $projectedDates[$prevCycleIndex] ?? end($projectedDates) ?: $earliestAvailableDate;
-            $seatDate = (new DateTime($baseSeatDate))->modify('+45 days')->format('Y-m-d');
+            $lastDayProj = CoursePlanService::calculateBaseExpiry($baseSeatDate, 45, false);
+            $seatDate = CoursePlanService::addWorkingDays((new DateTime($lastDayProj))->modify('+1 day')->format('Y-m-d'), 1);
             $projectedDates[$i] = $seatDate;
         }
 

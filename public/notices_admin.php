@@ -1,7 +1,7 @@
 <?php
 $pageTitle = 'Manage Student Notices';
 require_once __DIR__ . '/../includes/auth.php';
-require_admin();
+require_permission('notices.manage');
 require_once __DIR__ . '/../includes/functions.php';
 
 $batches = db()->query("SELECT id, name FROM batches WHERE is_active = 1")->fetchAll();

@@ -1,7 +1,7 @@
 {
-  "name": "Devangi Sewing Classes",
-  "short_name": "Devangi",
-  "description": "Student Management Portal for Devangi Sewing Classes",
+  "name": "Devangi Student",
+  "short_name": "Devangi Student",
+  "description": "Devangi Student Portal - Devangi Sewing Classes",
   "start_url": "/public/student/login.php",
   "id": "/public/student/login.php",
   "scope": "/public/student/",

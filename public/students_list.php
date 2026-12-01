@@ -3,12 +3,12 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/services/StudentService.php';
 require_once __DIR__ . '/../includes/services/BatchService.php';
-require_login();
+require_permission('students.view');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delete_student') {
     verify_csrf();
-    if (!is_admin_or_above()) {
-        flash('error', 'Only administrators can delete student records.');
+    if (!has_permission('students.delete')) {
+        flash('error', 'You do not have permission to delete student records.');
         redirect('public/students_list.php?' . http_build_query($_GET));
     }
     try {
@@ -127,7 +127,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
         <div>
             <label for="studentSearchInput">Search (Name / Mobile / Reg. No / Form No)</label>
-            <input type="text" id="studentSearchInput" name="q" placeholder="Type name, mobile, or registration no..." value="<?= e($q) ?>">
+            <input type="text" id="studentSearchInput" name="q" data-live-search autocomplete="off" placeholder="Type name, mobile, or registration no..." value="<?= e($q) ?>">
         </div>
 
         <?php if ($isActiveGroup): ?>
@@ -153,7 +153,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 </div>
 
 <!-- Directory Table Card -->
-<div class="card">
+<div class="card" id="liveSearchResults">
     <div class="card-header-bar">
         <div>
             <h2>
@@ -181,8 +181,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </small>
         </div>
         <div class="action-group">
-            <?= render_export_button('', 'Export CSV') ?>
-            <?php if (is_admin_or_above()): ?>
+            <?php if (has_permission('students.export')): ?>
+                <?= render_export_button('', 'Export CSV') ?>
+            <?php endif; ?>
+            <?php if (has_permission('students.create')): ?>
             <a href="<?= url('public/student_register.php') ?>" class="btn btn-sm">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>Add New Student</span>
@@ -201,7 +203,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <th>Mobile / Contact</th>
                     <th>Batch</th>
                     <th>Status</th>
-                    <th><?= $status === 'paused' ? 'Banked Days &amp; Ready Date' : ($status === 'course_completed' ? 'Completion Date' : 'Expiry Date') ?></th>
+                    <th><?= $status === 'paused' ? 'Banked Batches &amp; Ready Date' : ($status === 'course_completed' ? 'Completion Date' : 'Expiry Date') ?></th>
                     <th class="text-right">Actions</th>
                 </tr>
             </thead>
@@ -222,7 +224,14 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             <span><?= e($s['student_mobile']) ?></span>
                         </a>
                     </td>
-                    <td><?= e($s['batch_name'] ?? (!empty($s['is_temporary']) ? 'Walk-in / Any' : '-')) ?></td>
+                    <td>
+                        <?= e($s['batch_name'] ?? (!empty($s['is_temporary']) ? 'Walk-in / Any' : '-')) ?>
+                        <?php if (!empty($s['is_double_batch'])): ?>
+                            <div style="font-size: 11.5px; color: #4338ca; margin-top: 2px;">
+                                <span class="badge badge-purple" style="font-size: 10px;">+ 2nd: <?= e($s['secondary_batch_name'] ?: 'Any Available') ?></span>
+                            </div>
+                        <?php endif; ?>
+                    </td>
                     <td>
                         <?php if (!empty($s['is_temporary'])): ?>
                             <span class="badge badge-amber">Temporary</span>
@@ -233,9 +242,11 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <td>
                         <?php if (!empty($s['is_temporary'])): ?>
                             <span class="muted" style="font-size: 12px;">Walk-in Record</span>
-                        <?php elseif ($s['is_paused'] || $s['status'] === 'paused'): ?>
+                        <?php elseif ($s['is_paused'] || $s['status'] === 'paused'):
+                            $bankedBatchesList = (int)(($s['paused_remaining_batches'] ?? 0) ?: ($s['paused_remaining_days'] ?? 0));
+                        ?>
                             <div style="font-weight: 600; color: var(--warning-hover);">
-                                <?= (int)$s['paused_remaining_days'] ?> days banked
+                                <?= $bankedBatchesList ?> batches banked
                             </div>
                             <div class="muted" style="font-size: 12px;">
                                 <?= !empty($s['resume_ready_date']) ? 'Ready: ' . format_date($s['resume_ready_date']) : 'Ready date pending' ?>
@@ -244,21 +255,21 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             <span style="font-variant-numeric: tabular-nums;"><?= format_date($s['final_expiry_date']) ?></span>
                         <?php endif; ?>
                     </td>
-                    <td class="text-right" style="white-space: nowrap;">
-                        <?php if (is_admin_or_above()): ?>
-                        <div class="action-group" style="display: inline-flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 6px;">
-                            <a href="<?= url('public/student_profile.php?id=' . (int)$s['id']) ?>" class="btn btn-sm" style="padding: 5px 10px; font-size: 12px;">Profile</a>
-                            <a href="<?= url('public/manual_receipt.php?student_id=' . (int)$s['id']) ?>" class="btn btn-sm btn-secondary" style="padding: 5px 10px; font-size: 12px;" title="Issue Receipt">+ Receipt</a>
-                            <form method="post" style="display: inline-flex; margin: 0;" onsubmit="return confirm('Delete student <?= e(addslashes($s['name'])) ?> (<?= e($s['form_no']) ?>)? All their payments, queue entries, and records will be permanently removed.');">
+                    <td class="text-right" style="white-space: nowrap; vertical-align: middle;">
+                        <div class="action-group" style="display: flex; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: 6px;">
+                            <a href="<?= url('public/student_profile.php?id=' . (int)$s['id']) ?>" class="btn btn-sm" style="height: 30px; padding: 0 10px; font-size: 12px; margin: 0; box-sizing: border-box;">Profile</a>
+                            <?php if (has_permission('payments.manual_receipt')): ?>
+                                <a href="<?= url('public/manual_receipt.php?student_id=' . (int)$s['id']) ?>" class="btn btn-sm btn-secondary" style="height: 30px; padding: 0 10px; font-size: 12px; margin: 0; box-sizing: border-box;" title="Issue Receipt">+ Receipt</a>
+                            <?php endif; ?>
+                            <?php if (has_permission('students.delete')): ?>
+                            <form method="post" style="display: contents; margin: 0; padding: 0;" onsubmit="return confirm('Delete student <?= e(addslashes($s['name'])) ?> (<?= e($s['form_no']) ?>)? All their payments, queue entries, and records will be permanently removed.');">
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="delete_student">
                                 <input type="hidden" name="student_id" value="<?= (int)$s['id'] ?>">
-                                <button type="submit" class="btn btn-sm" style="padding: 5px 10px; font-size: 12px; background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;" title="Delete Student">Delete</button>
+                                <button type="submit" class="btn btn-sm" style="height: 30px; padding: 0 10px; font-size: 12px; margin: 0; box-sizing: border-box; background:#FEE2E2;color:#991B1B;border:1px solid #FCA5A5;" title="Delete Student">Delete</button>
                             </form>
+                            <?php endif; ?>
                         </div>
-                        <?php else: ?>
-                            <span class="muted" style="font-size: 12px;">View Only</span>
-                        <?php endif; ?>
                     </td>
                 </tr>
                 <?php endforeach; ?>

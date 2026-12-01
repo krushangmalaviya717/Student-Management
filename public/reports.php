@@ -3,7 +3,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/course_engine.php';
 require_once __DIR__ . '/../includes/queue_engine.php';
-require_login();
+require_permission('reports.view');
 
 $pdo = db();
 $report = $_GET['report'] ?? 'active_by_batch';
@@ -714,7 +714,6 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <option value="">All Methods</option>
                 <option value="cash" <?= ($_GET['method'] ?? '') === 'cash' ? 'selected' : '' ?>>Cash</option>
                 <option value="upi" <?= ($_GET['method'] ?? '') === 'upi' ? 'selected' : '' ?>>UPI</option>
-                <option value="bank_transfer" <?= ($_GET['method'] ?? '') === 'bank_transfer' ? 'selected' : '' ?>>Bank Transfer</option>
             </select>
         </div>
         <?php endif; ?>
@@ -733,7 +732,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <?php if ($report === 'student_history'): ?>
         <div style="flex: 2 1 260px;">
             <label for="rep_q">Search Keyword</label>
-            <input type="text" id="rep_q" name="q" value="<?= e($_GET['q'] ?? '') ?>" placeholder="Name, mobile, registration no, or form no...">
+            <input type="text" id="rep_q" name="q" data-live-search autocomplete="off" value="<?= e($_GET['q'] ?? '') ?>" placeholder="Name, mobile, registration no, or form no...">
         </div>
         <?php endif; ?>
 
@@ -746,7 +745,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 <?php endif; ?>
 
 <!-- Report Results -->
-<div class="card">
+<div class="card" id="liveSearchResults">
     <div class="card-header-bar">
         <div>
             <h2><?= e($pageTitle) ?></h2>

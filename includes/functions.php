@@ -96,6 +96,11 @@ function load_all_settings(bool $forceReload = false): array
             $map['_schema_v7_ready'] = '1';
             $GLOBALS['_APP_SETTINGS_CACHE'] = $map;
         }
+        if (($map['_schema_v8_rbac_ready'] ?? '') !== '1') {
+            ensure_rbac_schema_ready($pdo);
+            $map['_schema_v8_rbac_ready'] = '1';
+            $GLOBALS['_APP_SETTINGS_CACHE'] = $map;
+        }
     }
     return $GLOBALS['_APP_SETTINGS_CACHE'];
 }
@@ -275,6 +280,18 @@ function ensure_database_schema_ready(PDO $pdo): void
             INDEX idx_login_otp_expiry (expires_at)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
+        // 6b. Ensure otp_rate_limits table exists for IP/user/student rate limiting
+        $pdo->exec("CREATE TABLE IF NOT EXISTS otp_rate_limits (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            rate_key VARCHAR(128) NOT NULL,
+            attempts INT UNSIGNED NOT NULL DEFAULT 1,
+            window_start DATETIME NOT NULL,
+            locked_until DATETIME DEFAULT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_rate_key (rate_key),
+            INDEX idx_locked_until (locked_until)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
         // 7. Record migration done in settings
         $pdo->prepare("
             INSERT INTO settings (setting_key, setting_value, setting_group, description)
@@ -282,6 +299,91 @@ function ensure_database_schema_ready(PDO $pdo): void
             ON DUPLICATE KEY UPDATE setting_value = '1'
         ")->execute();
 
+    } catch (Throwable $e) {
+        // Non-fatal fallback
+    }
+}
+
+/**
+ * Auto-migrate RBAC (roles permissions, session_version, nullable email, password_reset_otps).
+ */
+function ensure_rbac_schema_ready(PDO $pdo): void
+{
+    static $executed = false;
+    if ($executed) return;
+    $executed = true;
+
+    try {
+        require_once __DIR__ . '/permissions.php';
+
+        // 1. Upgrade roles table
+        $roleCols = $pdo->query("SHOW COLUMNS FROM roles")->fetchAll(PDO::FETCH_COLUMN);
+        if (!in_array('caption', $roleCols, true)) {
+            $pdo->exec("ALTER TABLE roles ADD COLUMN caption VARCHAR(150) DEFAULT NULL AFTER display_name");
+        }
+        if (!in_array('admin_panel_access', $roleCols, true)) {
+            $pdo->exec("ALTER TABLE roles ADD COLUMN admin_panel_access TINYINT(1) NOT NULL DEFAULT 1 AFTER description");
+        }
+        if (!in_array('permissions_json', $roleCols, true)) {
+            $pdo->exec("ALTER TABLE roles ADD COLUMN permissions_json TEXT DEFAULT NULL AFTER admin_panel_access");
+        }
+        if (!in_array('is_system', $roleCols, true)) {
+            $pdo->exec("ALTER TABLE roles ADD COLUMN is_system TINYINT(1) NOT NULL DEFAULT 0 AFTER permissions_json");
+        }
+
+        // Mark built-in roles as system & seed default permissions if null
+        $pdo->exec("UPDATE roles SET is_system = 1 WHERE name IN ('super_admin', 'admin', 'staff')");
+        $rolesRows = $pdo->query("SELECT id, name, permissions_json FROM roles")->fetchAll(PDO::FETCH_ASSOC);
+        $updRole = $pdo->prepare("UPDATE roles SET permissions_json = ? WHERE id = ?");
+        foreach ($rolesRows as $rr) {
+            if ($rr['permissions_json'] === null || $rr['permissions_json'] === '') {
+                $defs = default_permissions_for_role($rr['name']);
+                $updRole->execute([json_encode($defs), $rr['id']]);
+            }
+        }
+
+        // 2. Upgrade users table
+        $userCols = $pdo->query("SHOW COLUMNS FROM users")->fetchAll(PDO::FETCH_ASSOC);
+        $userColNames = array_column($userCols, 'Field');
+        if (!in_array('session_version', $userColNames, true)) {
+            $pdo->exec("ALTER TABLE users ADD COLUMN session_version INT UNSIGNED NOT NULL DEFAULT 1 AFTER status");
+        }
+        // Make users.email nullable so staff can have phone-only login
+        foreach ($userCols as $uc) {
+            if ($uc['Field'] === 'email' && strtoupper($uc['Null'] ?? '') === 'NO') {
+                $pdo->exec("ALTER TABLE users MODIFY COLUMN email VARCHAR(150) DEFAULT NULL");
+                break;
+            }
+        }
+        // Index on users.phone for fast mobile login lookup
+        $userIndexes = $pdo->query("SHOW INDEX FROM users")->fetchAll(PDO::FETCH_COLUMN, 2);
+        if (!in_array('idx_users_phone', $userIndexes, true)) {
+            $pdo->exec("ALTER TABLE users ADD INDEX idx_users_phone (phone)");
+        }
+
+        // 3. Create password_reset_otps table (Owner WhatsApp OTP only)
+        $pdo->exec("CREATE TABLE IF NOT EXISTS password_reset_otps (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            target_user_id INT UNSIGNED NOT NULL,
+            otp_hash VARCHAR(255) NOT NULL,
+            requested_identifier VARCHAR(150) NOT NULL,
+            sent_to_1 VARCHAR(20) DEFAULT NULL,
+            sent_to_2 VARCHAR(20) DEFAULT NULL,
+            status ENUM('pending','verified','expired') NOT NULL DEFAULT 'pending',
+            attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+            expires_at DATETIME NOT NULL,
+            verified_at DATETIME DEFAULT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_reset_user_status (target_user_id, status),
+            INDEX idx_reset_expires (expires_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        // 4. Mark migration complete
+        $pdo->prepare("
+            INSERT INTO settings (setting_key, setting_value, setting_group, description)
+            VALUES ('_schema_v8_rbac_ready', '1', 'system', 'RBAC permissions, session_version, phone login, and password_reset_otps')
+            ON DUPLICATE KEY UPDATE setting_value = '1'
+        ")->execute();
     } catch (Throwable $e) {
         // Non-fatal fallback
     }

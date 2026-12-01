@@ -8,9 +8,9 @@ require_once __DIR__ . '/../includes/services/WhatsAppService.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
-if (!is_logged_in() || !is_admin_or_above()) {
+if (!is_logged_in() || !has_any_permission(['payments.collect', 'payments.manual_receipt', 'payments.delete'])) {
     http_response_code(401);
-    echo json_encode(['success' => false, 'error' => 'Unauthorized access. Please login again.']);
+    echo json_encode(['success' => false, 'error' => 'Unauthorized access. Missing payment permission.']);
     exit;
 }
 
@@ -38,12 +38,15 @@ $user = current_user();
 
 try {
     $studentName = trim((string)($data['student_name'] ?? ''));
+    $studentMobile = trim((string)($data['student_mobile'] ?? ''));
     $amount = (float)($data['amount'] ?? 0);
     $stageLabel = trim((string)($data['stage_label'] ?? 'Course Fee'));
     $method = trim((string)($data['method'] ?? 'cash'));
     $referenceNo = trim((string)($data['reference_no'] ?? ''));
     $notes = trim((string)($data['notes'] ?? ''));
     $context = trim((string)($data['context'] ?? 'payment'));
+    $batchName = trim((string)($data['batch_name'] ?? ''));
+    $remainingAmount = isset($data['remaining_amount']) && is_numeric($data['remaining_amount']) ? (float)$data['remaining_amount'] : null;
 
     if ($studentName === '') {
         throw new InvalidArgumentException('Please select or enter a student name first.');
@@ -55,11 +58,14 @@ try {
     $result = WhatsAppService::sendOtpToAdmins([
         'context' => $context,
         'student_name' => $studentName,
+        'student_mobile' => $studentMobile,
         'amount' => $amount,
         'stage_label' => $stageLabel,
         'method' => $method,
         'reference_no' => $referenceNo,
         'notes' => $notes,
+        'batch_name' => $batchName,
+        'remaining_amount' => $remainingAmount,
         'collector_name' => $user['name'] ?? 'Admin',
     ], (int)$user['id']);
 

@@ -10,14 +10,12 @@
  */
 require_once __DIR__ . '/functions.php';
 require_once __DIR__ . '/auth.php';
+require_once __DIR__ . '/services/CoursePlanService.php';
 
-/** Base expiry = Entry Date + (course_duration_days - 1), since day 1 is the entry date itself. */
-function calculate_base_expiry(string $entryDate): string
+/** Base expiry = Entry Date + (course_duration_days - 1), or Double-Batch working-days calculation. */
+function calculate_base_expiry(string $entryDate, int $courseDays = 45, bool $isDoubleBatch = false, ?int $totalBatches = null): string
 {
-    $days = (int) get_setting('course_duration_days', 45);
-    $dt = new DateTime($entryDate);
-    $dt->modify('+' . ($days - 1) . ' days');
-    return $dt->format('Y-m-d');
+    return CoursePlanService::calculateBaseExpiry($entryDate, $courseDays, $isDoubleBatch, $totalBatches);
 }
 
 /**
@@ -33,13 +31,28 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
         $student = get_student($studentId);
         if (!$student) throw new RuntimeException('Student not found.');
 
-        // Capacity check
+        // Capacity check on primary batch
         $batchCapacity = get_batch_capacity($batchId);
         if (count_active_students_in_batch($batchId) >= $batchCapacity) {
             throw new RuntimeException("Selected batch is already at full capacity ({$batchCapacity}/{$batchCapacity}). Cannot confirm joining.");
         }
 
-        $baseExpiry = calculate_base_expiry($entryDate);
+        // If Double Batch, also check secondary batch capacity
+        $isDoubleBatch = !empty($student['is_double_batch']);
+        $secondaryBatchId = !empty($student['secondary_batch_id']) ? (int)$student['secondary_batch_id'] : null;
+        if ($isDoubleBatch && $secondaryBatchId) {
+            if ($secondaryBatchId === $batchId) {
+                throw new RuntimeException('Primary and Secondary batch cannot be the same for Double Batch.');
+            }
+            $secCap = get_batch_capacity($secondaryBatchId);
+            if (count_active_students_in_batch($secondaryBatchId) >= $secCap) {
+                throw new RuntimeException("Secondary batch is already at full capacity ({$secCap}/{$secCap}). Cannot confirm double-batch joining.");
+            }
+        }
+
+        $courseDays = (int)($student['course_duration_days'] ?? get_setting('course_duration_days', 45));
+        $totalBatches = !empty($student['course_total_batches']) ? (int)$student['course_total_batches'] : null;
+        $baseExpiry = calculate_base_expiry($entryDate, $courseDays, $isDoubleBatch, $totalBatches);
 
         $stmt = $pdo->prepare(
             "UPDATE students SET
@@ -68,8 +81,11 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
 
         $pdo->commit();
 
-        // Recalculate expected joining dates for everyone still waiting in this batch
+        // Recalculate expected joining dates for everyone still waiting in this batch (and secondary if double batch)
         recalculate_expected_joining_dates($batchId);
+        if ($isDoubleBatch && $secondaryBatchId) {
+            recalculate_expected_joining_dates($secondaryBatchId);
+        }
     } catch (Throwable $e) {
         $pdo->rollBack();
         throw $e;
@@ -94,9 +110,10 @@ function apply_institute_holiday(int $batchId, string $holidayDate, ?string $rea
 
         $students = $pdo->prepare(
             "SELECT id, final_expiry_date FROM students
-             WHERE joined_batch_id = ? AND status IN ('active','extended')"
+             WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))
+               AND status IN ('active','extended')"
         );
-        $students->execute([$batchId]);
+        $students->execute([$batchId, $batchId]);
 
         $update = $pdo->prepare(
             "UPDATE students SET final_expiry_date = ?, updated_at = NOW() WHERE id = ?"
@@ -109,7 +126,8 @@ function apply_institute_holiday(int $batchId, string $holidayDate, ?string $rea
 
         foreach ($students->fetchAll() as $s) {
             $old = $s['final_expiry_date'];
-            $new = (new DateTime($old))->modify('+1 day')->format('Y-m-d');
+            $nextDay = (new DateTime($old))->modify('+1 day')->format('Y-m-d');
+            $new = CoursePlanService::addWorkingDays($nextDay, 1);
             $update->execute([$new, $s['id']]);
             $adjustment->execute([$s['id'], $holidayId, $old, $new, $reason, $userId]);
         }
@@ -153,12 +171,18 @@ function delete_institute_holiday(int $holidayId, int $userId): void
         $adjStmt->execute([$holidayId]);
         $adjustments = $adjStmt->fetchAll();
 
-        // Revert days from each affected student
-        $revertStmt = $pdo->prepare("UPDATE students SET final_expiry_date = DATE_SUB(final_expiry_date, INTERVAL ? DAY), updated_at = NOW() WHERE id = ?");
+        // Revert working days from each affected student (skipping Sundays)
+        $selStmt = $pdo->prepare("SELECT final_expiry_date FROM students WHERE id = ?");
+        $revertStmt = $pdo->prepare("UPDATE students SET final_expiry_date = ?, updated_at = NOW() WHERE id = ?");
         foreach ($adjustments as $adj) {
             $days = (int)$adj['days_added'];
             if ($days > 0) {
-                $revertStmt->execute([$days, $adj['student_id']]);
+                $selStmt->execute([$adj['student_id']]);
+                $currExp = $selStmt->fetchColumn();
+                if ($currExp) {
+                    $revertedExp = CoursePlanService::subtractWorkingDays($currExp, $days);
+                    $revertStmt->execute([$revertedExp, $adj['student_id']]);
+                }
             }
         }
 
@@ -189,29 +213,58 @@ function record_student_leave_note(int $studentId, string $note, int $userId): v
     log_audit('student', $studentId, 'leave_note', null, ['note' => $note]);
 }
 
-/** Days completed / remaining / status, for progress bars and dashboards. */
+/** Working days & batches completed / remaining / status, for progress bars and dashboards. */
 function get_course_progress(array $student): array
 {
-    if (!$student['entry_date']) {
-        return ['status' => 'not_started', 'days_completed' => null, 'days_remaining' => null];
+    if (empty($student['entry_date'])) {
+        return [
+            'status' => 'not_started',
+            'days_completed' => null,
+            'days_remaining' => null,
+            'batches_used' => null,
+            'batches_remaining' => null,
+            'total_batches' => (int)($student['course_total_batches'] ?? 39),
+        ];
     }
-    $today = new DateTime('today');
-    $entry = new DateTime($student['entry_date']);
-    $expiry = new DateTime($student['final_expiry_date'] ?? $student['base_expiry_date']);
 
-    $daysCompleted = max(0, $today->diff($entry)->days) + ($today >= $entry ? 1 : 0);
-    $daysCompleted = min($daysCompleted, $entry->diff($expiry)->days + 1);
-    $daysRemaining = max(0, (int)$today->diff($expiry)->format('%r%a'));
-    if ($today > $expiry) $daysRemaining = 0;
+    $todayStr = date('Y-m-d');
+    $entryStr = $student['entry_date'];
+    $expiryStr = $student['final_expiry_date'] ?? $student['base_expiry_date'];
 
-    $status = 'active';
-    if ($today > $expiry) $status = 'completed';
+    $batchEst = CoursePlanService::getRemainingBatchesEstimate($student);
+
+    if (!empty($student['is_paused']) || ($student['status'] ?? '') === 'paused') {
+        $pausedAtStr = !empty($student['paused_at']) ? $student['paused_at'] : $todayStr;
+        $daysCompleted = CoursePlanService::countWorkingDays($entryStr, min($pausedAtStr, $expiryStr ?: $pausedAtStr));
+        return [
+            'status' => 'paused',
+            'days_completed' => $daysCompleted,
+            'days_remaining' => $batchEst['remaining_working_days'],
+            'total_days' => $daysCompleted + $batchEst['remaining_working_days'],
+            'batches_used' => $batchEst['batches_used'],
+            'batches_remaining' => $batchEst['remaining_batches'],
+            'total_batches' => $batchEst['total_batches'],
+        ];
+    }
+
+    $daysCompleted = ($todayStr >= $entryStr)
+        ? CoursePlanService::countWorkingDays($entryStr, min($todayStr, $expiryStr))
+        : 0;
+    $tomorrowStr = (new DateTime($todayStr))->modify('+1 day')->format('Y-m-d');
+    $daysRemaining = ($todayStr < $expiryStr)
+        ? CoursePlanService::countWorkingDays(max($entryStr, $tomorrowStr), $expiryStr)
+        : 0;
+
+    $status = ($todayStr > $expiryStr) ? 'completed' : 'active';
 
     return [
         'status' => $status,
         'days_completed' => $daysCompleted,
         'days_remaining' => $daysRemaining,
-        'total_days' => $entry->diff($expiry)->days + 1,
+        'total_days' => $daysCompleted + $daysRemaining,
+        'batches_used' => $batchEst['batches_used'],
+        'batches_remaining' => $batchEst['remaining_batches'],
+        'total_batches' => $batchEst['total_batches'],
     ];
 }
 
@@ -234,8 +287,10 @@ function get_batch_capacity(int $batchId): int
 function count_active_students_in_batch(int $batchId): int
 {
     $stmt = db()->prepare(
-        "SELECT COUNT(*) FROM students WHERE joined_batch_id = ? AND status IN ('active','extended')"
+        "SELECT COUNT(*) FROM students
+         WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))
+           AND status IN ('active','extended')"
     );
-    $stmt->execute([$batchId]);
+    $stmt->execute([$batchId, $batchId]);
     return (int) $stmt->fetchColumn();
 }

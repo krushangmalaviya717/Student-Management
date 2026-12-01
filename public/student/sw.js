@@ -1,8 +1,9 @@
-const CACHE_NAME = 'devangi-student-v7';
+const CACHE_NAME = 'devangi-student-v8';
 const ASSETS_TO_CACHE = [
   '/public/student/login.php',
   '/public/student/dashboard.php',
   '/public/student/assets/css/student.css',
+  '/public/student/assets/logo.png',
   '/public/student/assets/icon-192.png',
   '/public/student/assets/icon-512.png',
   '/public/student/manifest.json'

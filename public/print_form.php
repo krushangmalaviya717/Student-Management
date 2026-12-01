@@ -2,7 +2,7 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/course_engine.php';
-require_login();
+require_permission('students.print');
 
 $pdo = db();
 $studentId = (int)($_GET['id'] ?? 0);

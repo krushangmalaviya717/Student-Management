@@ -7,7 +7,7 @@ require_once __DIR__ . '/../includes/services/PayrollService.php';
 require_once __DIR__ . '/../includes/services/ExportService.php';
 require_once __DIR__ . '/../includes/components/kpi_card.php';
 
-require_admin();
+require_permission('staff.payroll');
 
 $user = current_user();
 $error = null;
@@ -383,7 +383,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
                 <div class="form-group">
                     <label>Paid Amount (₹) *</label>
-                    <input type="number" step="0.01" name="paid_amount" id="pay_amount" required style="font-size: 15px; font-weight: 700;">
+                    <input type="number" step="1" name="paid_amount" id="pay_amount" required style="font-size: 15px; font-weight: 700;">
                 </div>
 
                 <div class="row">
@@ -392,8 +392,6 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         <select name="payment_method">
                             <option value="cash">Cash</option>
                             <option value="upi">UPI / GPay / PhonePe</option>
-                            <option value="bank_transfer">Bank Transfer (NEFT / IMPS)</option>
-                            <option value="cheque">Cheque</option>
                         </select>
                     </div>
                     <div class="form-group">
@@ -404,7 +402,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
                 <div class="form-group">
                     <label>Reference / Transaction ID</label>
-                    <input type="text" name="payment_reference" placeholder="UPI reference, UTR, or cheque number...">
+                    <input type="text" name="payment_reference" placeholder="UPI reference, UTR, or note...">
                 </div>
 
                 <div class="form-group" style="margin-bottom: 0;">
@@ -439,12 +437,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <div class="row">
                     <div class="form-group">
                         <label>Bonus / Allowance (₹)</label>
-                        <input type="number" step="0.01" name="bonus" id="adj_bonus" value="0.00">
+                        <input type="number" step="1" name="bonus" id="adj_bonus" value="0.00">
                         <small class="muted">Festival bonus, extra classes, etc.</small>
                     </div>
                     <div class="form-group">
                         <label>Extra Deductions (₹)</label>
-                        <input type="number" step="0.01" name="deductions" id="adj_deductions" value="0.00">
+                        <input type="number" step="1" name="deductions" id="adj_deductions" value="0.00">
                         <small class="muted">Advance recovery or adjustments</small>
                     </div>
                 </div>

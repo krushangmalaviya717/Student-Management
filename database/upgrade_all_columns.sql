@@ -71,3 +71,79 @@ ALTER TABLE call_logs
 
 ALTER TABLE audit_logs
     ADD INDEX IF NOT EXISTS idx_audit_created_at (created_at);
+
+-- 6. Ensure staff table has duty_type, shift timing, and punch kiosk columns
+ALTER TABLE staff
+    ADD COLUMN IF NOT EXISTS duty_type ENUM('full_day','half_day') NOT NULL DEFAULT 'full_day',
+    ADD COLUMN IF NOT EXISTS shift_in_time TIME DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS shift_out_time TIME DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS punch_pin VARCHAR(10) DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS punch_device_token VARCHAR(64) DEFAULT NULL;
+
+-- 7. Course Plan (30/45 days), Double Batch, Alumni Practice & Course Re-Enrollment
+ALTER TABLE students
+    ADD COLUMN IF NOT EXISTS course_duration_days INT UNSIGNED NOT NULL DEFAULT 45,
+    ADD COLUMN IF NOT EXISTS course_total_batches INT UNSIGNED NOT NULL DEFAULT 39,
+    ADD COLUMN IF NOT EXISTS is_double_batch TINYINT(1) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS secondary_batch_id INT UNSIGNED DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS secondary_any_batch TINYINT(1) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS course_cycle INT UNSIGNED NOT NULL DEFAULT 1;
+
+CREATE TABLE IF NOT EXISTS student_batch_mode_logs (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT UNSIGNED NOT NULL,
+    action_type ENUM('switch_to_double','switch_to_single','extra_batch_day','assign_secondary') NOT NULL,
+    effective_date DATE NOT NULL,
+    batches_remaining INT NOT NULL,
+    old_expiry_date DATE DEFAULT NULL,
+    new_expiry_date DATE DEFAULT NULL,
+    secondary_batch_id INT UNSIGNED DEFAULT NULL,
+    notes VARCHAR(255) DEFAULT NULL,
+    created_by INT UNSIGNED DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_sbml_student (student_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS student_course_enrollments (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT UNSIGNED NOT NULL,
+    cycle_number INT UNSIGNED NOT NULL DEFAULT 1,
+    course_duration_days INT UNSIGNED NOT NULL DEFAULT 45,
+    course_total_batches INT UNSIGNED NOT NULL DEFAULT 39,
+    is_double_batch TINYINT(1) NOT NULL DEFAULT 0,
+    primary_batch_id INT UNSIGNED DEFAULT NULL,
+    secondary_batch_id INT UNSIGNED DEFAULT NULL,
+    entry_date DATE DEFAULT NULL,
+    base_expiry_date DATE DEFAULT NULL,
+    final_expiry_date DATE DEFAULT NULL,
+    form_fee_amount DECIMAL(10,2) DEFAULT NULL,
+    joining_fee_amount DECIMAL(10,2) DEFAULT NULL,
+    second_payment_amount DECIMAL(10,2) DEFAULT NULL,
+    total_course_fee DECIMAL(10,2) DEFAULT NULL,
+    status ENUM('active','completed','cancelled') NOT NULL DEFAULT 'completed',
+    completed_at DATETIME DEFAULT NULL,
+    notes VARCHAR(255) DEFAULT NULL,
+    created_by INT UNSIGNED DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_sce_student (student_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS alumni_practice_bookings (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT UNSIGNED NOT NULL,
+    batch_id INT UNSIGNED NOT NULL,
+    days_count INT UNSIGNED NOT NULL,
+    rate_per_day DECIMAL(10,2) NOT NULL,
+    total_amount DECIMAL(10,2) NOT NULL,
+    start_date DATE NOT NULL,
+    end_date DATE NOT NULL,
+    payment_id INT UNSIGNED DEFAULT NULL,
+    notes VARCHAR(255) DEFAULT NULL,
+    created_by INT UNSIGNED DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY (batch_id) REFERENCES batches(id),
+    INDEX idx_apb_student (student_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

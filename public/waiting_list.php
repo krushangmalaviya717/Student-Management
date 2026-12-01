@@ -3,7 +3,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/course_engine.php';
 require_once __DIR__ . '/../includes/queue_engine.php';
-require_login();
+require_permission('students.waiting_list');
 
 $pdo = db();
 $batches = $pdo->query("SELECT * FROM batches WHERE is_active = 1 ORDER BY start_time")->fetchAll();
@@ -20,10 +20,11 @@ $next = get_next_eligible_student($activeBatchId);
 $stmtActive = $pdo->prepare(
     "SELECT id, name, student_mobile, final_expiry_date
      FROM students
-     WHERE joined_batch_id = ? AND status IN ('active','extended')
+     WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))
+       AND status IN ('active','extended')
      ORDER BY final_expiry_date ASC"
 );
-$stmtActive->execute([$activeBatchId]);
+$stmtActive->execute([$activeBatchId, $activeBatchId]);
 $batchActiveStudents = $stmtActive->fetchAll();
 
 $soonExpiring = [];
@@ -248,7 +249,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         </span>
                     </td>
                     <td class="text-right" style="white-space: nowrap;">
-                        <?php if (is_admin_or_above()): ?>
+                        <?php if (has_permission('students.view')): ?>
                             <a href="<?= url('public/student_profile.php?id=' . (int)$row['student_id']) ?>" class="btn btn-sm btn-secondary">Profile &amp; Call</a>
                         <?php else: ?>
                             <span class="muted" style="font-size: 12px;">View Only</span>

@@ -6,6 +6,7 @@
 require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../functions.php';
 require_once __DIR__ . '/../auth.php';
+require_once __DIR__ . '/StaffService.php';
 
 class AttendanceService
 {
@@ -46,14 +47,16 @@ class AttendanceService
      */
     public static function getDailySheet(string $date): array
     {
+        StaffService::ensureScheduleColumns();
         $pdo = db();
         $holidayInfo = self::getHolidayInfo($date);
 
         // Fetch all active staff
         $staffList = $pdo->query("
-            SELECT s.id, s.name, s.phone, s.designation, s.salary, s.salary_type, s.status 
-            FROM staff s 
-            WHERE s.status = 'active' 
+            SELECT s.id, s.name, s.phone, s.designation, s.salary, s.salary_type,
+                   s.duty_type, s.shift_in_time, s.shift_out_time, s.status
+            FROM staff s
+            WHERE s.status = 'active'
             ORDER BY s.name ASC
         ")->fetchAll();
 
@@ -87,15 +90,25 @@ class AttendanceService
             } else {
                 // If not marked and is holiday, default to holiday, else default to present
                 $defaultStatus = $holidayInfo ? 'holiday' : 'present';
+                $defaultIn = ($defaultStatus === 'present' && !empty($st['shift_in_time'])) ? $st['shift_in_time'] : null;
+                $defaultOut = ($defaultStatus === 'present' && !empty($st['shift_out_time'])) ? $st['shift_out_time'] : null;
+                $defaultHours = null;
+                if ($defaultIn && $defaultOut) {
+                    $tIn = strtotime("{$date} {$defaultIn}");
+                    $tOut = strtotime("{$date} {$defaultOut}");
+                    if ($tOut > $tIn) {
+                        $defaultHours = round(($tOut - $tIn) / 3600, 2);
+                    }
+                }
                 $st['attendance'] = [
                     'id' => null,
                     'staff_id' => $st['id'],
                     'attendance_date' => $date,
                     'status' => $defaultStatus,
                     'half_day_session' => null,
-                    'check_in_time' => null,
-                    'check_out_time' => null,
-                    'working_hours' => null,
+                    'check_in_time' => $defaultIn,
+                    'check_out_time' => $defaultOut,
+                    'working_hours' => $defaultHours,
                     'notes' => $holidayInfo ? $holidayInfo['reason'] : null,
                 ];
                 $st['is_marked'] = false;
@@ -133,6 +146,25 @@ class AttendanceService
         $checkOut = !empty($checkOut) ? $checkOut : null;
         $halfDaySession = ($status === 'half_day' && in_array($halfDaySession, ['morning', 'afternoon'], true)) ? $halfDaySession : null;
         $notes = trim($notes ?? '') ?: null;
+
+        // If marked present without explicit in/out time, fall back to staff's configured shift timing
+        if ($status === 'present' && ($checkIn === null || $checkOut === null)) {
+            StaffService::ensureScheduleColumns();
+            $shiftStmt = $pdo->prepare("SELECT shift_in_time, shift_out_time FROM staff WHERE id = ?");
+            $shiftStmt->execute([$staffId]);
+            $shiftRow = $shiftStmt->fetch();
+            if ($shiftRow) {
+                if ($checkIn === null && !empty($shiftRow['shift_in_time'])) {
+                    $checkIn = $shiftRow['shift_in_time'];
+                }
+                if ($checkOut === null && !empty($shiftRow['shift_out_time'])) {
+                    $checkOut = $shiftRow['shift_out_time'];
+                }
+            }
+        } elseif (in_array($status, ['absent', 'paid_leave', 'holiday'], true)) {
+            $checkIn = null;
+            $checkOut = null;
+        }
 
         // Calculate hours if both checkIn and checkOut provided
         $workingHours = null;

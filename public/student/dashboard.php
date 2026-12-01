@@ -1,5 +1,5 @@
 <?php
-$pageTitle = 'ડેશબોર્ડ - Devangi Classes';
+$pageTitle = 'ડેશબોર્ડ - Devangi Student';
 $activePage = 'dashboard';
 require_once __DIR__ . '/includes/header.php';
 require_student_login();
@@ -204,8 +204,8 @@ if ($s['entry_date'] && $s['final_expiry_date']) {
         </div>
         <div class="col-4">
             <div class="p-2 bg-white rounded border text-center">
-                <div class="text-muted" style="font-size: 0.72rem;">Banked Days</div>
-                <div class="fw-bold text-warning small" style="font-size:0.95rem; color:#b45309 !important;"><?= (int)($s['paused_remaining_days'] ?? 0) ?> Days Safe</div>
+                <div class="text-muted" style="font-size: 0.72rem;">Banked Batches</div>
+                <div class="fw-bold text-warning small" style="font-size:0.95rem; color:#b45309 !important;"><?= (int)(($s['paused_remaining_batches'] ?? 0) ?: ($s['paused_remaining_days'] ?? 0)) ?> Batches Safe</div>
             </div>
         </div>
         <div class="col-4">

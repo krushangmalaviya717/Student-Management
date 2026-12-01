@@ -181,7 +181,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
     </div>
     <div class="info-row">
         <span class="info-label">Course Duration</span>
-        <span class="info-value">45 Days (Standard)</span>
+        <span class="info-value"><?= (int)($s['course_duration_days'] ?? 45) ?> Days (<?= (int)($s['course_total_batches'] ?? 39) ?> Batches)</span>
     </div>
 
     <!-- Extended Days Row -->
@@ -213,9 +213,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
 
     <?php if ($isPaused): ?>
     <div class="info-row">
-        <span class="info-label">જમા (Banked) દિવસો</span>
+        <span class="info-label">જમા (Banked) બેચ</span>
         <span class="info-value">
-            <strong class="text-warning fs-6" style="color:#b45309 !important;"><?= (int)($s['paused_remaining_days'] ?? 0) ?> દિવસો જમા છે</strong>
+            <strong class="text-warning fs-6" style="color:#b45309 !important;"><?= (int)(($s['paused_remaining_batches'] ?? 0) ?: ($s['paused_remaining_days'] ?? 0)) ?> બેચ જમા છે</strong>
         </span>
     </div>
     <div class="info-row">

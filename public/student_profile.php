@@ -6,7 +6,10 @@ require_once __DIR__ . '/../includes/queue_engine.php';
 require_once __DIR__ . '/../includes/payment_engine.php';
 require_once __DIR__ . '/../includes/extension_engine.php';
 require_once __DIR__ . '/../includes/services/StudentService.php';
-require_admin();
+require_once __DIR__ . '/../includes/services/CoursePlanService.php';
+require_permission('students.view');
+
+CoursePlanService::ensureSchema();
 
 $pdo = db();
 $id = (int)($_GET['id'] ?? 0);
@@ -29,14 +32,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             );
             flash('success', 'Call logged.');
         } elseif ($action === 'confirm_joining') {
+            require_permission('students.confirm_joining');
             confirm_joining($id, (int)$_POST['batch_id'], $_POST['entry_date'], current_user()['id']);
             flash('success', 'Joining confirmed. Student is now Active.');
         } elseif ($action === 'add_extension') {
+            require_permission('students.extend');
             $override = $_POST['override_amount'] !== '' ? (float)$_POST['override_amount'] : null;
             create_extension($id, (int)$_POST['extension_days'], $_POST['reason'] ?: null, current_user()['id'], $override, $_POST['override_reason'] ?: null);
             flash('success', 'Extension added and invoice generated.');
         } elseif ($action === 'delete_extension') {
-            if (!is_super_admin() && current_user()['role_name'] !== 'admin') {
+            if (!has_permission('students.extend')) {
                 throw new RuntimeException('You do not have permission to delete extensions.');
             }
             $extId = (int)$_POST['extension_id'];
@@ -91,31 +96,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->commit();
             flash('success', 'Student photo updated successfully.');
         } elseif ($action === 'pause_course') {
+            require_permission('students.pause_resume');
             $informDate = trim($_POST['inform_date'] ?? date('Y-m-d'));
             $readyDate = trim($_POST['ready_date'] ?? '');
             $reason = trim($_POST['reason'] ?? '');
-            $res = StudentService::pauseCourse($id, $informDate, $readyDate, $reason, (int)current_user()['id']);
-            flash('success', "Course paused effective " . format_date($res['effective_stop_date']) . ". {$res['banked_days']} remaining days banked.");
+            $bankedOverride = isset($_POST['banked_batches']) && $_POST['banked_batches'] !== '' ? max(0, (int)$_POST['banked_batches']) : null;
+            $res = StudentService::pauseCourse($id, $informDate, $readyDate, $reason, (int)current_user()['id'], $bankedOverride);
+            flash('success', "Course paused effective " . format_date($res['effective_stop_date']) . ". {$res['banked_batches']} remaining batches banked.");
         } elseif ($action === 'resume_course') {
+            require_permission('students.pause_resume');
             $batchId = (int)($_POST['batch_id'] ?? 0);
             $restartDate = trim($_POST['restart_date'] ?? date('Y-m-d'));
             $note = trim($_POST['note'] ?? '');
-            $res = StudentService::resumeCourse($id, $batchId, $restartDate, (int)current_user()['id'], $note);
-            flash('success', "Course resumed from " . format_date($res['restart_date']) . ". New expiry date: " . format_date($res['new_expiry_date']) . ".");
+            $resumeDouble = ($_POST['resume_mode'] ?? 'single') === 'double';
+            $secAny = !empty($_POST['secondary_any_batch']);
+            $secBatchId = ($resumeDouble && !$secAny && !empty($_POST['secondary_batch_id'])) ? (int)$_POST['secondary_batch_id'] : null;
+            $res = StudentService::resumeCourse($id, $batchId, $restartDate, (int)current_user()['id'], $note, $resumeDouble, $secBatchId, $secAny);
+            $modeTxt = $res['is_double_batch'] ? 'Double Batch' : 'Single Batch';
+            flash('success', "Course resumed in {$modeTxt} from " . format_date($res['restart_date']) . " ({$res['restored_batches']} batches, {$res['restored_days']} working days). New expiry date: " . format_date($res['new_expiry_date']) . ".");
         } elseif ($action === 'update_ready_date') {
+            require_permission('students.pause_resume');
             $readyDate = trim($_POST['ready_date'] ?? '');
             $reason = trim($_POST['reason'] ?? '');
             StudentService::updateResumeReadyDate($id, $readyDate, $reason, (int)current_user()['id']);
             flash('success', 'Resume ready date updated successfully.');
         } elseif ($action === 'mark_completed') {
+            require_permission('students.complete_reopen');
             StudentService::markCourseCompleted($id, (int)current_user()['id']);
             flash('success', 'Student marked as Course Completed.');
         } elseif ($action === 'reopen_course') {
+            require_permission('students.complete_reopen');
             StudentService::reopenCourse($id, (int)current_user()['id']);
             flash('success', 'Student status reopened to Active.');
         } elseif ($action === 'update_student_fees') {
-            if (!is_admin_or_above()) {
-                throw new RuntimeException('Only administrators can update student fees.');
+            if (!has_permission('students.fees_edit')) {
+                throw new RuntimeException('You do not have permission to update student fees.');
             }
             $newFormFee = max(0.0, (float)($_POST['form_fee_amount'] ?? 500));
             $newJoiningFee = max(0.0, (float)($_POST['joining_fee_amount'] ?? 3500));
@@ -148,6 +163,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
 
             flash('success', "Student fee structure updated: 1st Joining ₹" . number_format($newJoiningFee) . ", 2nd Payment ₹" . number_format($newSecondPayment) . " (Total ₹" . number_format($newTotalFee) . ").");
+        } elseif ($action === 'book_alumni_practice') {
+            $batchId = (int)($_POST['batch_id'] ?? 0);
+            $daysCount = (int)($_POST['days_count'] ?? 0);
+            $startDate = trim($_POST['start_date'] ?? date('Y-m-d'));
+            $method = ($_POST['method'] ?? 'cash') === 'upi' ? 'upi' : 'cash';
+            $refNo = trim($_POST['reference_no'] ?? '') ?: null;
+            $notes = trim($_POST['notes'] ?? '') ?: null;
+            CoursePlanService::bookAlumniPractice($id, $batchId, $daysCount, $startDate, $method, $refNo, $notes, (int)current_user()['id']);
+            flash('success', "Alumni extra practice ({$daysCount} days) booked and receipt generated.");
+        } elseif ($action === 're_enroll_course') {
+            $courseDays = (int)($_POST['course_duration_days'] ?? 45);
+            $isDouble = !empty($_POST['is_double_batch']);
+            $primaryBatchId = (int)($_POST['primary_batch_id'] ?? 0);
+            $secondaryBatchId = $isDouble && !empty($_POST['secondary_batch_id']) ? (int)$_POST['secondary_batch_id'] : null;
+            $entryDate = trim($_POST['entry_date'] ?? date('Y-m-d'));
+            $notes = trim($_POST['notes'] ?? '') ?: null;
+            $newCycle = CoursePlanService::reEnrollStudentCourse($id, $courseDays, $isDouble, $primaryBatchId, $secondaryBatchId, $entryDate, (int)current_user()['id'], $notes);
+            flash('success', "Student re-enrolled into Full Course Cycle #{$newCycle} ({$courseDays} Days). Previous course history preserved.");
+        } elseif ($action === 'switch_batch_mode') {
+            require_permission('students.batch_mode');
+            $toDouble = ($_POST['target_mode'] ?? 'single') === 'double';
+            $secAny = !empty($_POST['secondary_any_batch']);
+            $secBatchId = ($toDouble && !$secAny && !empty($_POST['secondary_batch_id'])) ? (int)$_POST['secondary_batch_id'] : null;
+            $effDate = trim($_POST['effective_date'] ?? date('Y-m-d'));
+            $remBatches = (int)($_POST['remaining_batches'] ?? 1);
+            $notes = trim($_POST['notes'] ?? '') ?: null;
+            $res = CoursePlanService::switchBatchMode($id, $toDouble, $secBatchId, $secAny, $effDate, $remBatches, (int)current_user()['id'], $notes);
+            $modeTxt = $toDouble ? 'Double Batch (2/day)' : 'Single Batch (1/day)';
+            flash('success', "Switched to {$modeTxt} ({$res['remaining_batches']} batches remaining). New expiry: " . format_date($res['new_expiry']));
+        } elseif ($action === 'log_extra_batch') {
+            require_permission('students.batch_mode');
+            $extraCount = max(1, (int)($_POST['extra_batches_count'] ?? 1));
+            $notes = trim($_POST['notes'] ?? '') ?: null;
+            $res = CoursePlanService::logExtraBatchSession($id, $extraCount, (int)current_user()['id'], $notes);
+            flash('success', "Logged +{$extraCount} extra batch session(s). Updated expiry: " . format_date($res['new_expiry']));
         }
         redirect('public/student_profile.php?id=' . $id);
     } catch (Throwable $e) {
@@ -175,6 +225,40 @@ foreach ($batches as &$b) {
 }
 unset($b);
 $currentRate = get_current_extension_rate();
+$coursePlans = CoursePlanService::getCoursePlans();
+$alumniRates = CoursePlanService::getAlumniRateConfig();
+
+$pastEnrollmentsStmt = $pdo->prepare("
+    SELECT sce.*, b1.name AS primary_batch_name, b2.name AS secondary_batch_name
+    FROM student_course_enrollments sce
+    LEFT JOIN batches b1 ON b1.id = sce.primary_batch_id
+    LEFT JOIN batches b2 ON b2.id = sce.secondary_batch_id
+    WHERE sce.student_id = ?
+    ORDER BY sce.cycle_number DESC
+");
+$pastEnrollmentsStmt->execute([$id]);
+$pastEnrollments = $pastEnrollmentsStmt->fetchAll();
+
+$alumniBookingsStmt = $pdo->prepare("
+    SELECT apb.*, b.name AS batch_name
+    FROM alumni_practice_bookings apb
+    LEFT JOIN batches b ON b.id = apb.batch_id
+    WHERE apb.student_id = ?
+    ORDER BY apb.created_at DESC
+");
+$alumniBookingsStmt->execute([$id]);
+$alumniBookings = $alumniBookingsStmt->fetchAll();
+
+$batchEst = CoursePlanService::getRemainingBatchesEstimate($student);
+$batchModeLogsStmt = $pdo->prepare("
+    SELECT l.*, b.name AS secondary_batch_name
+    FROM student_batch_mode_logs l
+    LEFT JOIN batches b ON b.id = l.secondary_batch_id
+    WHERE l.student_id = ?
+    ORDER BY l.created_at DESC
+");
+$batchModeLogsStmt->execute([$id]);
+$batchModeLogs = $batchModeLogsStmt->fetchAll();
 
 $pendingDuesList = [];
 if (in_array($student['status'], ['joining_confirmed', 'active', 'extended', 'course_completed'])) {
@@ -548,22 +632,46 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     Reg: <code><?= e($student['registration_no'] ?? '-') ?></code> &middot; Form: <code><?= e($student['form_no']) ?></code>
                 </div>
             </div>
+            <?php if (has_permission('students.edit')): ?>
             <a href="<?= url('public/edit_student.php?id=' . $id) ?>" class="btn btn-sm btn-secondary" title="Edit Student Details">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                 <span>Edit</span>
             </a>
+            <?php endif; ?>
         </div>
 
         <div style="margin: 10px 0 14px;">
             <?= render_status_badge($student['status']) ?>
         </div>
 
+        <?php if (has_permission('students.print')): ?>
         <a href="<?= url('public/print_form.php?id=' . (int)$student['id']) ?>" target="_blank" class="btn btn-sm btn-block">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
             <span>Print Official Admission Form</span>
         </a>
+        <?php endif; ?>
 
         <div class="profile-meta-list">
+            <div class="profile-meta-row">
+                <span>Course Plan</span>
+                <span><?= (int)($student['course_duration_days'] ?? 45) ?> Days (<?= (int)($student['course_total_batches'] ?? 39) ?> Batches) &bull; Cycle #<?= (int)($student['course_cycle'] ?? 1) ?></span>
+            </div>
+            <?php if (!empty($student['is_double_batch'])):
+                $secBatchName = '-';
+                foreach ($batches as $bItem) {
+                    if ((int)$bItem['id'] === (int)($student['secondary_batch_id'] ?? 0)) {
+                        $secBatchName = $bItem['name'];
+                        break;
+                    }
+                }
+                $dblBreakdown = CoursePlanService::getDoubleBatchBreakdown((int)($student['course_total_batches'] ?? 39));
+            ?>
+                <div class="profile-meta-row">
+                    <span>Batch Mode</span>
+                    <span class="badge badge-purple">Double Batch (<?= $dblBreakdown['double_days'] ?>x2<?= $dblBreakdown['single_days'] > 0 ? ' + 1x1' : '' ?>)</span>
+                </div>
+                <div class="profile-meta-row"><span>2nd Batch</span><span><?= e($secBatchName) ?></span></div>
+            <?php endif; ?>
             <div class="profile-meta-row"><span>Mobile</span><span><?= e($student['student_mobile']) ?></span></div>
             <div class="profile-meta-row"><span>Father / Husband</span><span><?= e($student['husband_father_mobile'] ?: '-') ?></span></div>
             <div class="profile-meta-row"><span>Home Mobile</span><span><?= e($student['home_mobile'] ?: '-') ?></span></div>
@@ -608,12 +716,14 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <?php if ($student['entry_date']): ?>
             <div class="grid grid-3" style="margin-top: 12px;">
                 <div class="timeline-stat-box">
-                    <div class="timeline-stat-lbl">Days Completed</div>
-                    <div class="timeline-stat-val"><?= (int)$progress['days_completed'] ?></div>
+                    <div class="timeline-stat-lbl">Batches Completed</div>
+                    <div class="timeline-stat-val"><?= (int)$batchEst['batches_used'] ?> <span class="muted" style="font-size:12px; font-weight:500;">/ <?= (int)$batchEst['total_batches'] ?></span></div>
+                    <div class="muted" style="font-size: 11px; margin-top: 2px;"><?= (int)$progress['days_completed'] ?> working days</div>
                 </div>
                 <div class="timeline-stat-box">
-                    <div class="timeline-stat-lbl">Days Remaining</div>
-                    <div class="timeline-stat-val"><?= (int)$progress['days_remaining'] ?></div>
+                    <div class="timeline-stat-lbl">Batches Remaining</div>
+                    <div class="timeline-stat-val"><?= (int)$batchEst['remaining_batches'] ?></div>
+                    <div class="muted" style="font-size: 11px; margin-top: 2px;"><?= (int)$progress['days_remaining'] ?> working days left</div>
                 </div>
                 <div class="timeline-stat-box">
                     <div class="timeline-stat-lbl">Course Progress</div>
@@ -621,7 +731,9 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 </div>
             </div>
 
-            <?php if (!empty($student['is_paused']) || $student['status'] === 'paused'): ?>
+            <?php if (!empty($student['is_paused']) || $student['status'] === 'paused'):
+                $bankedBatchesDisp = (int)(($student['paused_remaining_batches'] ?? 0) ?: ($student['paused_remaining_days'] ?? 0));
+            ?>
                 <div class="state-callout state-callout-warning">
                     <div>
                         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
@@ -630,13 +742,14 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         </div>
                         <div style="margin-top: 8px; font-size: 13px; color: #78350F; line-height: 1.65;">
                             <div>&bull; <strong>Effective Stop Date:</strong> <?= format_date($student['paused_at']) ?> (day after notice)</div>
-                            <div>&bull; <strong>Banked Remaining Days:</strong> <strong><?= (int)$student['paused_remaining_days'] ?> days preserved</strong></div>
+                            <div>&bull; <strong>Banked Remaining Batches:</strong> <strong><?= $bankedBatchesDisp ?> batches preserved</strong></div>
                             <div>&bull; <strong>Resume Ready Date:</strong> <?= !empty($student['resume_ready_date']) ? '<strong>From ' . format_date($student['resume_ready_date']) . '</strong>' : '<span class="muted">Not confirmed yet</span>' ?></div>
                             <?php if (!empty($student['pause_reason'])): ?>
                                 <div>&bull; <strong>Reason:</strong> <?= e($student['pause_reason']) ?></div>
                             <?php endif; ?>
                         </div>
                     </div>
+                    <?php if (has_permission('students.pause_resume')): ?>
                     <div class="action-group" style="flex-direction: column; align-items: flex-end;">
                         <button type="button" class="btn btn-sm btn-success" onclick="openResumeModal()">
                             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
@@ -646,30 +759,77 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             Edit Ready Date
                         </button>
                     </div>
+                    <?php endif; ?>
                 </div>
 
             <?php elseif (in_array($student['status'], ['active', 'extended'])): ?>
+                <div class="state-callout" style="background:#eff6ff; border-color:#bfdbfe; align-items:center;">
+                    <div>
+                        <strong style="color: #1e3a8a; font-size: 13.5px;">
+                            Batch Mode: <?= !empty($student['is_double_batch']) ? 'Double Batch (2 Batches / Day)' : 'Single Batch (1 Batch / Day)' ?>
+                            <?php if (!empty($student['is_double_batch']) && !empty($student['secondary_any_batch']) && empty($student['secondary_batch_id'])): ?>
+                                <span class="badge badge-amber" style="margin-left:6px;">2nd Batch: Any Available Requested</span>
+                            <?php endif; ?>
+                        </strong>
+                        <div class="muted" style="font-size: 12.5px; margin-top: 2px; color:#1e40af;">
+                            Estimated Batches: <strong><?= (int)$batchEst['batches_used'] ?> used</strong> &bull;
+                            <strong><?= (int)$batchEst['remaining_batches'] ?> remaining</strong> (of <?= (int)$batchEst['total_batches'] ?>)
+                        </div>
+                    </div>
+                    <?php if (has_permission('students.batch_mode')): ?>
+                    <div class="action-group">
+                        <?php if (empty($student['is_double_batch'])): ?>
+                            <button type="button" class="btn btn-sm btn-primary" onclick="openBatchModeModal('double')">
+                                Switch to Double Batch
+                            </button>
+                            <button type="button" class="btn btn-sm btn-secondary" onclick="openExtraBatchModal()">
+                                +1 Extra Batch Day
+                            </button>
+                        <?php else: ?>
+                            <button type="button" class="btn btn-sm btn-secondary" onclick="openBatchModeModal('double')">
+                                Change 2nd Batch
+                            </button>
+                            <button type="button" class="btn btn-sm btn-warning" onclick="openBatchModeModal('single')">
+                                Switch to Single Batch
+                            </button>
+                        <?php endif; ?>
+                    </div>
+                    <?php endif; ?>
+                </div>
+
+                <?php if (has_permission('students.pause_resume')): ?>
                 <div class="state-callout state-callout-neutral">
                     <div>
                         <strong style="color: var(--text); font-size: 13.5px;">Course Pause / Hold</strong>
-                        <div class="muted" style="font-size: 12.5px; margin-top: 2px;">Temporarily pause this course and bank remaining days for future resumption.</div>
+                        <div class="muted" style="font-size: 12.5px; margin-top: 2px;">Temporarily pause this course and bank remaining batches for future resumption.</div>
                     </div>
                     <button class="btn btn-sm btn-secondary" type="button" onclick="openPauseModal()" style="color: var(--warning-hover); border-color: var(--warning-border);">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
                         <span>Pause Course</span>
                     </button>
                 </div>
+                <?php endif; ?>
 
             <?php elseif ($student['status'] === 'course_completed'): ?>
-                <div class="state-callout state-callout-success">
-                    <div style="color: #166534; font-weight: 600; font-size: 13.5px;">
-                        This student has completed their course training.
+                <div class="state-callout state-callout-success" style="flex-direction: column; align-items: stretch; gap: 12px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+                        <div style="color: #166534; font-weight: 600; font-size: 13.5px;">
+                            This student has completed their course training (Alumni / Retired Student).
+                        </div>
+                        <form method="post" onsubmit="return confirm('Reopen this student status back to Active?');" style="margin: 0;">
+                            <?= csrf_field() ?>
+                            <input type="hidden" name="action" value="reopen_course">
+                            <button class="btn btn-sm btn-secondary" type="submit">Reopen Course</button>
+                        </form>
                     </div>
-                    <form method="post" onsubmit="return confirm('Reopen this student status back to Active?');" style="margin: 0;">
-                        <?= csrf_field() ?>
-                        <input type="hidden" name="action" value="reopen_course">
-                        <button class="btn btn-sm btn-secondary" type="submit">Reopen Course</button>
-                    </form>
+                    <div style="display:flex; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px solid #bbf7d0;">
+                        <button type="button" class="btn btn-sm btn-primary" onclick="openAlumniPracticeModal()">
+                            + Book Extra Practice Days (Alumni)
+                        </button>
+                        <button type="button" class="btn btn-sm btn-success" onclick="openReEnrollModal()">
+                            ↻ Re-Enroll Full Course (30 / 45 Days)
+                        </button>
+                    </div>
                 </div>
             <?php endif; ?>
             <?php endif; ?>
@@ -708,7 +868,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <small class="muted">Fee stages collected and pending dues for this student.</small>
                 </div>
                 <div class="action-group">
-                    <?php if (is_admin_or_above()): ?>
+                    <?php if (has_permission('students.fees_edit')): ?>
                     <button type="button" class="btn btn-sm btn-secondary" onclick="document.getElementById('editFeeModal').style.display='flex';" title="Edit Student Fee Structure">
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                         <span>Change Fees (ફી બદલો)</span>
@@ -735,7 +895,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <span>2nd Payment: <strong style="color: var(--primary);">₹<?= number_format($curStSecondPay) ?></strong></span>
                     <span>Total Course Fee: <strong style="color: var(--success); font-size: 13.5px;">₹<?= number_format($curStTotalCourse) ?></strong></span>
                 </div>
-                <?php if (is_admin_or_above()): ?>
+                <?php if (has_permission('students.fees_edit')): ?>
                 <button type="button" class="btn btn-sm btn-secondary" style="padding: 3px 8px; font-size: 11.5px;" onclick="document.getElementById('editFeeModal').style.display='flex';">Edit</button>
                 <?php endif; ?>
             </div>
@@ -753,17 +913,17 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
                         <div style="margin-bottom:12px;">
                             <label style="display:block; font-size:12.5px; font-weight:600; margin-bottom:4px; color:#334155;">1. Form Fee (₹)</label>
-                            <input type="number" step="0.01" min="0" name="form_fee_amount" id="fee_modal_form" class="form-control" style="width:100%; font-size:13px;" required value="<?= e($curStFormFee) ?>" oninput="calcModalTotalFee()">
+                            <input type="number" step="1" min="0" name="form_fee_amount" id="fee_modal_form" class="form-control" style="width:100%; font-size:13px;" required value="<?= e($curStFormFee) ?>" oninput="calcModalTotalFee()">
                         </div>
 
                         <div style="margin-bottom:12px;">
                             <label style="display:block; font-size:12.5px; font-weight:600; margin-bottom:4px; color:#334155;">2. 1st Joining Fee (₹)</label>
-                            <input type="number" step="0.01" min="0" name="joining_fee_amount" id="fee_modal_joining" class="form-control" style="width:100%; font-size:13px;" required value="<?= e($curStJoiningFee) ?>" oninput="calcModalTotalFee()">
+                            <input type="number" step="1" min="0" name="joining_fee_amount" id="fee_modal_joining" class="form-control" style="width:100%; font-size:13px;" required value="<?= e($curStJoiningFee) ?>" oninput="calcModalTotalFee()">
                         </div>
 
                         <div style="margin-bottom:12px;">
                             <label style="display:block; font-size:12.5px; font-weight:600; margin-bottom:4px; color:#334155;">3. 2nd Payment / Final Installment (₹)</label>
-                            <input type="number" step="0.01" min="0" name="second_payment_amount" id="fee_modal_second" class="form-control" style="width:100%; font-size:13px;" required value="<?= e($curStSecondPay) ?>" oninput="calcModalTotalFee()">
+                            <input type="number" step="1" min="0" name="second_payment_amount" id="fee_modal_second" class="form-control" style="width:100%; font-size:13px;" required value="<?= e($curStSecondPay) ?>" oninput="calcModalTotalFee()">
                         </div>
 
                         <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:10px 14px; margin-bottom:12px; display:flex; justify-content:space-between; align-items:center;">
@@ -1017,7 +1177,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 </div>
                 <div>
                     <label>Manual Override Amount (optional)</label>
-                    <input type="number" step="0.01" name="override_amount">
+                    <input type="number" step="1" name="override_amount">
                 </div>
                 <div class="col-full">
                     <label>Override Reason (if amount overridden)</label>
@@ -1048,7 +1208,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="custom-modal-body">
                 <div class="info-callout">
-                    <strong>Policy:</strong> The notice date counts as attended. The pause takes effect from the <strong>following day</strong>, and remaining days are safely banked.
+                    <strong>Policy:</strong> The notice date counts as attended. The pause takes effect from the <strong>following day</strong>, and remaining <strong>batches</strong> (Sundays excluded) are safely banked.
                 </div>
 
                 <div class="form-group">
@@ -1056,9 +1216,16 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <input type="date" name="inform_date" id="pause_inform_date" value="<?= date('Y-m-d') ?>" required onchange="calculatePausePreview()">
                 </div>
 
-                <div style="background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 14px; font-size: 13px;">
+                <div style="background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 14px; font-size: 13px; line-height: 1.6;">
+                    <div>Current Mode: <strong><?= !empty($student['is_double_batch']) ? 'Double Batch (2 batches/day)' : 'Single Batch (1 batch/day)' ?></strong></div>
                     <div>Effective Stop Date: <strong id="preview_stop_date" style="color: var(--warning-hover);"><?= date('Y-m-d', strtotime('+1 day')) ?></strong></div>
-                    <div>Days to be Banked: <strong id="preview_banked_days" style="color: var(--success);">Calculating...</strong></div>
+                    <div>Auto-Calculated: <strong id="preview_banked_batches" style="color: var(--success);">Calculating...</strong></div>
+                </div>
+
+                <div class="form-group">
+                    <label for="pause_banked_batches">Batches to be Banked *</label>
+                    <input type="number" name="banked_batches" id="pause_banked_batches" min="0" value="<?= (int)$batchEst['remaining_batches'] ?>" required>
+                    <small class="muted" style="display:block; margin-top: 3px;">Total remaining batches preserved for resumption (can be adjusted if needed).</small>
                 </div>
 
                 <div class="form-group">
@@ -1082,8 +1249,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
 </div>
 
 <!-- 2. Resume Course Modal -->
+<?php
+$resumeBankedBatches = (int)(($student['paused_remaining_batches'] ?? 0) ?: ($student['paused_remaining_days'] ?? 0));
+$wasDoubleOnPause = !empty($student['is_double_batch']);
+?>
 <div class="custom-modal-overlay" id="resumeModal">
-    <div class="custom-modal">
+    <div class="custom-modal" style="max-width: 500px;">
         <div class="custom-modal-header">
             <h3>Resume Course</h3>
             <button type="button" class="custom-modal-close" onclick="closeResumeModal()" aria-label="Close">&times;</button>
@@ -1094,12 +1265,26 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="custom-modal-body">
                 <div style="background: var(--success-bg); border: 1px solid var(--success-border); border-radius: var(--radius); padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #166534;">
-                    Banked Days Available: <strong><?= (int)($student['paused_remaining_days'] ?? 0) ?> days</strong> will be restored.
+                    Banked Batches Available: <strong><?= $resumeBankedBatches ?> batches</strong> will be restored.
                 </div>
 
                 <div class="form-group">
-                    <label>Select Batch *</label>
-                    <select name="batch_id" required>
+                    <label>Resume Batch Mode *</label>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                        <label style="display:flex; align-items:center; gap:8px; padding:10px; border:1px solid var(--border); border-radius:8px; cursor:pointer; background:#fff;">
+                            <input type="radio" name="resume_mode" value="single" <?= !$wasDoubleOnPause ? 'checked' : '' ?> onchange="calculateResumePreview()">
+                            <span><strong>Single Batch</strong><br><small class="muted">1 batch / day</small></span>
+                        </label>
+                        <label style="display:flex; align-items:center; gap:8px; padding:10px; border:1px solid var(--border); border-radius:8px; cursor:pointer; background:#fff;">
+                            <input type="radio" name="resume_mode" value="double" <?= $wasDoubleOnPause ? 'checked' : '' ?> onchange="calculateResumePreview()">
+                            <span><strong>Double Batch</strong><br><small class="muted">2 batches / day</small></span>
+                        </label>
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label>Select Primary Batch *</label>
+                    <select name="batch_id" id="resumePrimaryBatch" required>
                         <?php foreach ($batches as $b):
                             $cap = (int)$b['capacity'];
                             $occ = (int)($b['active_count'] ?? 0);
@@ -1113,6 +1298,29 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     </select>
                 </div>
 
+                <div id="resumeSecondaryWrap" style="display: <?= $wasDoubleOnPause ? 'block' : 'none' ?>;">
+                    <div class="form-group">
+                        <label>Select 2nd Daily Batch *</label>
+                        <select name="secondary_batch_id" id="resumeSecondaryBatch" <?= !empty($student['secondary_any_batch']) ? 'disabled' : '' ?>>
+                            <option value="">-- Select 2nd Batch --</option>
+                            <?php foreach ($batches as $b):
+                                $cap = (int)$b['capacity'];
+                                $occ = (int)($b['active_count'] ?? 0);
+                                $avail = max(0, $cap - $occ);
+                                $isPrevSec = ((int)($student['secondary_batch_id'] ?? 0) === (int)$b['id']);
+                            ?>
+                                <option value="<?= (int)$b['id'] ?>" <?= $isPrevSec ? 'selected' : '' ?>>
+                                    <?= e($b['name']) ?> (<?= $occ ?>/<?= $cap ?> occupied <?= $avail > 0 ? "- {$avail} open" : "- Full" ?>)
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <label class="checkbox-label" style="margin-top: 8px;">
+                            <input type="checkbox" name="secondary_any_batch" value="1" id="resumeSecondaryAny" <?= !empty($student['secondary_any_batch']) ? 'checked' : '' ?> onchange="document.getElementById('resumeSecondaryBatch').disabled = this.checked;">
+                            <span>Any Available Batch (if full now, mark for first free batch)</span>
+                        </label>
+                    </div>
+                </div>
+
                 <div class="form-group">
                     <label for="resume_restart_date">Restart Date *</label>
                     <input type="date" name="restart_date" id="resume_restart_date" value="<?= !empty($student['resume_ready_date']) && $student['resume_ready_date'] >= date('Y-m-d') ? $student['resume_ready_date'] : date('Y-m-d') ?>" required onchange="calculateResumePreview()">
@@ -1120,7 +1328,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
                 <div style="background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 14px; font-size: 13px;">
                     <div>New Expiry Date: <strong id="preview_new_expiry" style="color: var(--success);">Calculating...</strong></div>
-                    <div class="muted" style="font-size: 11.5px; margin-top: 2px;">(Restart Date + <?= max(0, (int)($student['paused_remaining_days'] ?? 0) - 1) ?> days)</div>
+                    <div class="muted" id="preview_resume_breakdown" style="font-size: 11.5px; margin-top: 2px;"></div>
                 </div>
 
                 <div class="form-group" style="margin-bottom: 0;">
@@ -1198,40 +1406,481 @@ window.addEventListener('click', function(event) {
     if (event.target === document.getElementById('updateReadyDateModal')) closeReadyDateModal();
 });
 
+function countWorkingDaysJS(startDt, endDt) {
+    if (endDt < startDt) return 0;
+    let count = 0;
+    const cur = new Date(startDt);
+    while (cur <= endDt) {
+        if (cur.getDay() !== 0) count++;
+        cur.setDate(cur.getDate() + 1);
+    }
+    return count;
+}
+
+function addWorkingDaysJS(startDt, workingDaysNeeded) {
+    const needed = Math.max(1, workingDaysNeeded);
+    const cur = new Date(startDt);
+    let counted = 0;
+    while (true) {
+        if (cur.getDay() !== 0) {
+            counted++;
+            if (counted >= needed) break;
+        }
+        cur.setDate(cur.getDate() + 1);
+    }
+    return cur;
+}
+
+function formatYMD(dt) {
+    const yyyy = dt.getFullYear();
+    const mm = String(dt.getMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
+
 function calculatePausePreview() {
     const informInput = document.getElementById('pause_inform_date').value;
     if (!informInput) return;
     const informDate = new Date(informInput + 'T00:00:00');
     const stopDate = new Date(informDate);
     stopDate.setDate(stopDate.getDate() + 1);
-
-    const yyyy = stopDate.getFullYear();
-    const mm = String(stopDate.getMonth() + 1).padStart(2, '0');
-    const dd = String(stopDate.getDate()).padStart(2, '0');
-    const stopStr = `${yyyy}-${mm}-${dd}`;
-    document.getElementById('preview_stop_date').innerText = stopStr;
+    document.getElementById('preview_stop_date').innerText = formatYMD(stopDate);
 
     const expiryStr = '<?= $student['final_expiry_date'] ?: $student['base_expiry_date'] ?>';
+    const isDouble = <?= !empty($student['is_double_batch']) ? 'true' : 'false' ?>;
+    const totalBatches = <?= (int)($student['course_total_batches'] ?? 39) ?>;
     if (expiryStr) {
         const expDate = new Date(expiryStr + 'T00:00:00');
-        const timeDiff = expDate.getTime() - stopDate.getTime();
-        const dayDiff = Math.round(timeDiff / (1000 * 3600 * 24)) + 1;
-        const banked = dayDiff > 0 ? dayDiff : 0;
-        document.getElementById('preview_banked_days').innerText = banked + ' days';
+        const workingDays = countWorkingDaysJS(stopDate, expDate);
+        let bankedBatches = isDouble ? (workingDays * 2) : workingDays;
+        if (isDouble && workingDays > 0 && (totalBatches % 2 === 1)) {
+            bankedBatches = Math.max(0, bankedBatches - 1);
+        }
+        document.getElementById('preview_banked_batches').innerText = bankedBatches + ' batches (' + workingDays + ' working days)';
+        const inputEl = document.getElementById('pause_banked_batches');
+        if (inputEl) inputEl.value = bankedBatches;
     }
 }
 
 function calculateResumePreview() {
     const restartInput = document.getElementById('resume_restart_date').value;
-    const banked = <?= (int)($student['paused_remaining_days'] ?? 0) ?>;
-    if (!restartInput || banked <= 0) return;
+    const bankedBatches = <?= $resumeBankedBatches ?>;
+    const modeEl = document.querySelector('input[name="resume_mode"]:checked');
+    const mode = modeEl ? modeEl.value : 'single';
+    const secWrap = document.getElementById('resumeSecondaryWrap');
+    if (secWrap) secWrap.style.display = (mode === 'double') ? 'block' : 'none';
+
+    if (!restartInput || bankedBatches <= 0) return;
+    const workingDaysNeeded = (mode === 'double') ? Math.ceil(bankedBatches / 2) : bankedBatches;
     const rDate = new Date(restartInput + 'T00:00:00');
-    rDate.setDate(rDate.getDate() + (banked - 1));
-    const yyyy = rDate.getFullYear();
-    const mm = String(rDate.getMonth() + 1).padStart(2, '0');
-    const dd = String(rDate.getDate()).padStart(2, '0');
-    document.getElementById('preview_new_expiry').innerText = `${yyyy}-${mm}-${dd}`;
+    const newExp = addWorkingDaysJS(rDate, workingDaysNeeded);
+    document.getElementById('preview_new_expiry').innerText = formatYMD(newExp);
+    const brkEl = document.getElementById('preview_resume_breakdown');
+    if (brkEl) {
+        brkEl.innerText = bankedBatches + ' batches (' + (mode === 'double' ? '2/day' : '1/day') + ') = ' + workingDaysNeeded + ' working days (Sundays excluded)';
+    }
 }
 </script>
+
+<?php if ($pastEnrollments || $alumniBookings): ?>
+<div style="margin-top: 20px; display: grid; gap: 16px;">
+    <?php if ($pastEnrollments): ?>
+    <div class="card">
+        <div class="card-header-bar">
+            <h2>Previous Course Cycles History</h2>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Cycle</th>
+                        <th>Course Plan</th>
+                        <th>Batch(es)</th>
+                        <th>Entry &rarr; Expiry</th>
+                        <th>Total Fee</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($pastEnrollments as $pe): ?>
+                    <tr>
+                        <td><strong>#<?= (int)$pe['cycle_number'] ?></strong></td>
+                        <td>
+                            <?= (int)$pe['course_duration_days'] ?> Days (<?= (int)$pe['course_total_batches'] ?> Batches)
+                            <?php if ($pe['is_double_batch']): ?><span class="badge badge-purple">Double</span><?php endif; ?>
+                        </td>
+                        <td>
+                            <?= e($pe['primary_batch_name'] ?: '-') ?>
+                            <?php if ($pe['is_double_batch'] && $pe['secondary_batch_name']): ?>
+                                + <?= e($pe['secondary_batch_name']) ?>
+                            <?php endif; ?>
+                        </td>
+                        <td style="font-variant-numeric: tabular-nums;"><?= format_date($pe['entry_date']) ?> &rarr; <?= format_date($pe['final_expiry_date']) ?></td>
+                        <td style="font-weight: 600;">₹<?= number_format((float)$pe['total_course_fee'], 2) ?></td>
+                        <td><span class="badge badge-green"><?= ucfirst($pe['status']) ?></span></td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($alumniBookings): ?>
+    <div class="card">
+        <div class="card-header-bar">
+            <h2>Alumni Extra Practice Days History</h2>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Batch</th>
+                        <th>Days</th>
+                        <th>Rate / Day</th>
+                        <th>Total Paid</th>
+                        <th>Duration</th>
+                        <th>Notes</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($alumniBookings as $ab): ?>
+                    <tr>
+                        <td><?= e($ab['batch_name'] ?: '-') ?></td>
+                        <td><strong><?= (int)$ab['days_count'] ?> Days</strong></td>
+                        <td>₹<?= number_format((float)$ab['rate_per_day'], 2) ?></td>
+                        <td style="font-weight: 700; color: var(--success);">₹<?= number_format((float)$ab['total_amount'], 2) ?></td>
+                        <td style="font-variant-numeric: tabular-nums;"><?= format_date($ab['start_date']) ?> &rarr; <?= format_date($ab['end_date']) ?></td>
+                        <td class="muted"><?= e($ab['notes'] ?: '-') ?></td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php endif; ?>
+</div>
+<?php endif; ?>
+
+<?php if ($student['status'] === 'course_completed'): ?>
+<!-- ALUMNI EXTRA PRACTICE MODAL -->
+<div class="custom-modal-overlay" id="alumniPracticeModal">
+    <div class="custom-modal" style="max-width: 480px;">
+        <div class="custom-modal-header" style="background: #eff6ff;">
+            <h3 style="color: #1e3a8a;">Book Extra Practice Days (Alumni)</h3>
+            <button type="button" class="custom-modal-close" onclick="closeAlumniPracticeModal()">&times;</button>
+        </div>
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="book_alumni_practice">
+            <div class="custom-modal-body">
+                <div class="form-group">
+                    <label>Select Batch *</label>
+                    <select name="batch_id" required>
+                        <?php foreach ($batches as $b): ?>
+                            <option value="<?= (int)$b['id'] ?>" <?= ((int)$student['joined_batch_id'] === (int)$b['id']) ? 'selected' : '' ?>>
+                                <?= e($b['name']) ?> (<?= $b['active_count'] ?>/<?= $b['capacity'] ?>)
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="row">
+                    <div class="form-group">
+                        <label>Number of Days (Min <?= (int)$alumniRates['min_days'] ?>) *</label>
+                        <input type="number" name="days_count" id="alumniDaysInput" min="<?= (int)$alumniRates['min_days'] ?>" value="<?= (int)$alumniRates['min_days'] ?>" required oninput="updateAlumniQuote()">
+                    </div>
+                    <div class="form-group">
+                        <label>Start Date *</label>
+                        <input type="date" name="start_date" value="<?= date('Y-m-d') ?>" required>
+                    </div>
+                </div>
+                <div id="alumniQuoteBox" style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #065f46;"></div>
+                <div class="row">
+                    <div class="form-group">
+                        <label>Payment Method *</label>
+                        <select name="method">
+                            <option value="cash">Cash</option>
+                            <option value="upi">UPI / GPay</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Reference / UTR</label>
+                        <input type="text" name="reference_no" placeholder="Optional">
+                    </div>
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label>Notes</label>
+                    <input type="text" name="notes" placeholder="Optional note...">
+                </div>
+            </div>
+            <div class="custom-modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeAlumniPracticeModal()">Cancel</button>
+                <button type="submit" class="btn btn-primary">Confirm &amp; Generate Receipt</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- RE-ENROLL FULL COURSE MODAL -->
+<div class="custom-modal-overlay" id="reEnrollModal">
+    <div class="custom-modal" style="max-width: 500px;">
+        <div class="custom-modal-header" style="background: #ecfdf5;">
+            <h3 style="color: #166534;">Re-Enroll Full Course (New Cycle)</h3>
+            <button type="button" class="custom-modal-close" onclick="closeReEnrollModal()">&times;</button>
+        </div>
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="re_enroll_course">
+            <div class="custom-modal-body">
+                <div class="flash flash-success" style="font-size: 12.5px; margin-bottom: 14px;">
+                    Previous course history &amp; receipts will be safely preserved in Course Cycles History.
+                </div>
+                <div class="form-group">
+                    <label>Select New Course Plan *</label>
+                    <select name="course_duration_days" required>
+                        <?php foreach ($coursePlans as $cDays => $cp): ?>
+                            <option value="<?= (int)$cDays ?>"><?= e($cp['label']) ?> (<?= (int)$cp['total_batches'] ?> Batches) — ₹<?= number_format($cp['total_fee'], 0) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="row">
+                    <div class="form-group">
+                        <label>Primary Batch *</label>
+                        <select name="primary_batch_id" required>
+                            <?php foreach ($batches as $b): ?>
+                                <option value="<?= (int)$b['id'] ?>"><?= e($b['name']) ?> (<?= $b['active_count'] ?>/<?= $b['capacity'] ?>)</option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Entry Date *</label>
+                        <input type="date" name="entry_date" value="<?= date('Y-m-d') ?>" required>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" name="is_double_batch" value="1" id="reDoubleChk" onchange="document.getElementById('reSecondaryBatchWrap').style.display=this.checked?'block':'none';">
+                        <span><strong>Double Batch (2 Batches / Day)</strong></span>
+                    </label>
+                </div>
+                <div class="form-group" id="reSecondaryBatchWrap" style="display:none;">
+                    <label>Secondary Batch *</label>
+                    <select name="secondary_batch_id">
+                        <option value="">-- Select 2nd Batch --</option>
+                        <?php foreach ($batches as $b): ?>
+                            <option value="<?= (int)$b['id'] ?>"><?= e($b['name']) ?> (<?= $b['active_count'] ?>/<?= $b['capacity'] ?>)</option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label>Notes</label>
+                    <input type="text" name="notes" placeholder="Optional re-enrollment remarks">
+                </div>
+            </div>
+            <div class="custom-modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeReEnrollModal()">Cancel</button>
+                <button type="submit" class="btn btn-success">Start New Course Cycle</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+var alumniCfg = <?= json_encode($alumniRates) ?>;
+function openAlumniPracticeModal() {
+    updateAlumniQuote();
+    document.getElementById('alumniPracticeModal').classList.add('active');
+}
+function closeAlumniPracticeModal() {
+    document.getElementById('alumniPracticeModal').classList.remove('active');
+}
+function updateAlumniQuote() {
+    var d = parseInt(document.getElementById('alumniDaysInput').value, 10) || 0;
+    var box = document.getElementById('alumniQuoteBox');
+    if (d < alumniCfg.min_days) {
+        box.innerHTML = '<span style="color:#b91c1c;font-weight:700;">Minimum ' + alumniCfg.min_days + ' days required.</span>';
+        return;
+    }
+    var rate = d <= 5 ? alumniCfg.rate_tier1 : (d <= 10 ? alumniCfg.rate_tier2 : alumniCfg.rate_tier3);
+    var total = d * rate;
+    box.innerHTML = 'Rate: <strong>₹' + rate + '/day</strong> &bull; Total Payable: <strong style="font-size:15px;">₹' + total.toLocaleString('en-IN') + '</strong>';
+}
+function openReEnrollModal() {
+    document.getElementById('reEnrollModal').classList.add('active');
+}
+function closeReEnrollModal() {
+    document.getElementById('reEnrollModal').classList.remove('active');
+}
+</script>
+<?php endif; ?>
+
+<?php if ($batchModeLogs): ?>
+<div class="card" style="margin-top: 20px;">
+    <div class="card-header-bar">
+        <h2>Batch Mode &amp; Extra Batch History</h2>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Effective Date</th>
+                    <th>Change</th>
+                    <th>Remaining Batches</th>
+                    <th>Expiry Adjustment</th>
+                    <th>2nd Batch</th>
+                    <th>Notes</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($batchModeLogs as $bml): ?>
+                <tr>
+                    <td style="font-variant-numeric: tabular-nums;"><?= format_date($bml['effective_date']) ?></td>
+                    <td>
+                        <?php
+                        $actLabel = match($bml['action_type']) {
+                            'switch_to_double' => '<span class="badge badge-purple">Switched to Double Batch</span>',
+                            'switch_to_single' => '<span class="badge badge-amber">Switched to Single Batch</span>',
+                            'extra_batch_day'  => '<span class="badge badge-green">+ Extra Batch Day</span>',
+                            default            => '<span class="badge badge-gray">' . e($bml['action_type']) . '</span>',
+                        };
+                        echo $actLabel;
+                        ?>
+                    </td>
+                    <td><strong><?= (int)$bml['batches_remaining'] ?></strong> batches</td>
+                    <td style="font-variant-numeric: tabular-nums;"><?= format_date($bml['old_expiry_date']) ?> &rarr; <strong><?= format_date($bml['new_expiry_date']) ?></strong></td>
+                    <td><?= e($bml['secondary_batch_name'] ?: '-') ?></td>
+                    <td class="muted"><?= e($bml['notes'] ?: '-') ?></td>
+                </tr>
+                <?php endforeach; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+<?php endif; ?>
+
+<?php if (in_array($student['status'], ['active', 'extended', 'joining_confirmed'], true)): ?>
+<!-- BATCH MODE SWITCHER MODAL -->
+<div class="custom-modal-overlay" id="batchModeModal">
+    <div class="custom-modal" style="max-width: 500px;">
+        <div class="custom-modal-header" style="background: #eff6ff;">
+            <h3 id="batchModeModalTitle" style="color: #1e3a8a;">Switch Batch Mode</h3>
+            <button type="button" class="custom-modal-close" onclick="closeBatchModeModal()">&times;</button>
+        </div>
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="switch_batch_mode">
+            <input type="hidden" name="target_mode" id="bmTargetMode" value="double">
+            <div class="custom-modal-body">
+                <div class="row">
+                    <div class="form-group">
+                        <label>Effective From Date *</label>
+                        <input type="date" name="effective_date" id="bmEffectiveDate" value="<?= date('Y-m-d') ?>" required oninput="updateBatchModePreview()">
+                    </div>
+                    <div class="form-group">
+                        <label>Remaining Batches *</label>
+                        <input type="number" name="remaining_batches" id="bmRemainingBatches" min="1" max="<?= (int)($student['course_total_batches'] ?? 39) ?>" value="<?= max(1, (int)$batchEst['remaining_batches']) ?>" required oninput="updateBatchModePreview()">
+                        <small class="muted">Auto-estimated: <?= (int)$batchEst['remaining_batches'] ?> batches left</small>
+                    </div>
+                </div>
+
+                <div id="bmSecondaryWrap">
+                    <div class="form-group">
+                        <label>Select 2nd Daily Batch</label>
+                        <select name="secondary_batch_id" id="bmSecondarySelect" <?= !empty($student['secondary_any_batch']) ? 'disabled' : '' ?>>
+                            <option value="">-- Select 2nd Batch --</option>
+                            <?php foreach ($batches as $b):
+                                if ((int)$b['id'] === (int)$student['joined_batch_id']) continue;
+                                $free = max(0, (int)$b['capacity'] - (int)$b['active_count']);
+                            ?>
+                                <option value="<?= (int)$b['id'] ?>" <?= ((int)($student['secondary_batch_id'] ?? 0) === (int)$b['id']) ? 'selected' : '' ?>>
+                                    <?= e($b['name']) ?> (<?= (int)$b['active_count'] ?>/<?= (int)$b['capacity'] ?> &bull; <?= $free ?> Free)
+                                </option>
+                            <?php endforeach; ?>
+                        </select>
+                        <label class="checkbox-label" style="margin-top: 8px;">
+                            <input type="checkbox" name="secondary_any_batch" value="1" id="bmSecondaryAny" <?= !empty($student['secondary_any_batch']) ? 'checked' : '' ?> onchange="document.getElementById('bmSecondarySelect').disabled = this.checked;">
+                            <span>Any Available Batch (if full now, mark for first free batch)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <div id="bmPreviewBox" style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #166534;"></div>
+
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label>Notes (Optional)</label>
+                    <input type="text" name="notes" placeholder="e.g. Urgent travel — wants to finish earlier">
+                </div>
+            </div>
+            <div class="custom-modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeBatchModeModal()">Cancel</button>
+                <button type="submit" class="btn btn-primary">Confirm Mode Switch</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<!-- LOG EXTRA BATCH DAY MODAL -->
+<div class="custom-modal-overlay" id="extraBatchModal">
+    <div class="custom-modal" style="max-width: 420px;">
+        <div class="custom-modal-header" style="background: #ecfdf5;">
+            <h3 style="color: #065f46;">Log Extra Batch Session(s)</h3>
+            <button type="button" class="custom-modal-close" onclick="closeExtraBatchModal()">&times;</button>
+        </div>
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="log_extra_batch">
+            <div class="custom-modal-body">
+                <div class="muted" style="font-size: 12.5px; margin-bottom: 12px;">
+                    Use this when a Single-Batch student attends an extra batch on 1 or more days without switching permanently to Double Batch. Expiry moves earlier by 1 working day per extra batch.
+                </div>
+                <div class="form-group">
+                    <label>Extra Batches Attended *</label>
+                    <input type="number" name="extra_batches_count" min="1" max="10" value="1" required>
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label>Notes (Optional)</label>
+                    <input type="text" name="notes" placeholder="e.g. Attended extra afternoon batch today">
+                </div>
+            </div>
+            <div class="custom-modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeExtraBatchModal()">Cancel</button>
+                <button type="submit" class="btn btn-success">Log Extra Batch</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+<script>
+function openBatchModeModal(mode) {
+    document.getElementById('bmTargetMode').value = mode;
+    document.getElementById('batchModeModalTitle').textContent = (mode === 'double') ? 'Switch to Double Batch (2/Day)' : 'Switch Back to Single Batch (1/Day)';
+    document.getElementById('bmSecondaryWrap').style.display = (mode === 'double') ? 'block' : 'none';
+    updateBatchModePreview();
+    document.getElementById('batchModeModal').classList.add('active');
+}
+function closeBatchModeModal() {
+    document.getElementById('batchModeModal').classList.remove('active');
+}
+function updateBatchModePreview() {
+    var mode = document.getElementById('bmTargetMode').value;
+    var rem = parseInt(document.getElementById('bmRemainingBatches').value, 10) || 1;
+    var box = document.getElementById('bmPreviewBox');
+    if (mode === 'double') {
+        var dbl = Math.floor(rem / 2);
+        var sng = rem % 2;
+        var days = dbl + sng;
+        box.innerHTML = '<strong>Double Batch Schedule:</strong> ' + dbl + ' Double Day(s)' + (sng ? ' + 1 Final Single Day' : '') + ' = <strong>' + days + ' Working Days</strong> (Sundays excluded).';
+    } else {
+        box.innerHTML = '<strong>Single Batch Schedule:</strong> <strong>' + rem + ' Working Days</strong> at 1 batch/day (Sundays excluded). Secondary batch seat will be freed.';
+    }
+}
+function openExtraBatchModal() {
+    document.getElementById('extraBatchModal').classList.add('active');
+}
+function closeExtraBatchModal() {
+    document.getElementById('extraBatchModal').classList.remove('active');
+}
+</script>
+<?php endif; ?>
 
 <?php require_once __DIR__ . '/../includes/layout_footer.php'; ?>

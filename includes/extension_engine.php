@@ -22,26 +22,30 @@ function calculate_extension_line_items(string $fromExpiryDate, int $days): arra
 
     $pdo = db();
     $startDate = (new DateTime($fromExpiryDate))->modify('+1 day');
-    $endDate = (new DateTime($fromExpiryDate))->modify("+{$days} days");
+    $endDateStr = CoursePlanService::addWorkingDays($startDate->format('Y-m-d'), $days);
     $startStr = $startDate->format('Y-m-d');
-    $endStr = $endDate->format('Y-m-d');
 
-    // Fetch all rates overlapping [startStr, endStr] in 1 range query instead of 1 query/day
+    // Fetch all rates overlapping [startStr, endDateStr] in 1 range query instead of 1 query/day
     $stmt = $pdo->prepare(
         "SELECT id, per_day_charge, effective_from, effective_to
          FROM extension_charge_rates
          WHERE effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
          ORDER BY effective_from DESC"
     );
-    $stmt->execute([$endStr, $startStr]);
+    $stmt->execute([$endDateStr, $startStr]);
     $rates = $stmt->fetchAll();
 
     $cursor = new DateTime($fromExpiryDate);
     $lineItems = []; // keyed by charge_rate_id
     $total = 0.0;
 
-    for ($i = 0; $i < $days; $i++) {
+    $counted = 0;
+    while ($counted < $days) {
         $cursor->modify('+1 day');
+        if ((int)$cursor->format('w') === 0) {
+            continue;
+        }
+        $counted++;
         $dateStr = $cursor->format('Y-m-d');
 
         $matchedRate = null;
@@ -89,7 +93,8 @@ function create_extension(
 
         $oldExpiry = $student['final_expiry_date'];
         $calc = calculate_extension_line_items($oldExpiry, $extensionDays);
-        $newExpiry = (new DateTime($oldExpiry))->modify("+{$extensionDays} days")->format('Y-m-d');
+        $nextDay = (new DateTime($oldExpiry))->modify('+1 day')->format('Y-m-d');
+        $newExpiry = CoursePlanService::addWorkingDays($nextDay, $extensionDays);
 
         $finalAmount = $manualOverrideAmount ?? $calc['total'];
         $isOverride = $manualOverrideAmount !== null && abs($manualOverrideAmount - $calc['total']) > 0.001;

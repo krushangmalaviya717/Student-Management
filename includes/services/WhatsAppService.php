@@ -9,6 +9,151 @@ require_once __DIR__ . '/../functions.php';
 
 class WhatsAppService
 {
+    private static bool $rateTableReady = false;
+
+    /**
+     * Ensure otp_rate_limits table exists (idempotent, once per request)
+     */
+    private static function ensureRateLimitTable(PDO $pdo): void
+    {
+        if (self::$rateTableReady) {
+            return;
+        }
+        $pdo->exec("CREATE TABLE IF NOT EXISTS otp_rate_limits (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            rate_key VARCHAR(128) NOT NULL,
+            attempts INT UNSIGNED NOT NULL DEFAULT 1,
+            window_start DATETIME NOT NULL,
+            locked_until DATETIME DEFAULT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            UNIQUE KEY uniq_rate_key (rate_key),
+            INDEX idx_locked_until (locked_until)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+        self::$rateTableReady = true;
+    }
+
+    /**
+     * Get client IP address safely
+     */
+    public static function getClientIp(): string
+    {
+        return substr(trim((string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0')), 0, 45);
+    }
+
+    /**
+     * Check if a rate limit key is currently locked out; returns remaining seconds (0 if not locked).
+     */
+    public static function getLockoutRemaining(string $rateKey): int
+    {
+        $pdo = db();
+        self::ensureRateLimitTable($pdo);
+        $stmt = $pdo->prepare("
+            SELECT GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), locked_until)) AS rem
+            FROM otp_rate_limits
+            WHERE rate_key = ? AND locked_until IS NOT NULL AND locked_until > NOW()
+            LIMIT 1
+        ");
+        $stmt->execute([$rateKey]);
+        return (int)$stmt->fetchColumn();
+    }
+
+    /**
+     * Enforce a sliding-window send quota (throws RuntimeException if exceeded).
+     */
+    public static function consumeSendQuota(string $rateKey, int $maxRequests, int $windowSeconds, int $lockoutSeconds, string $errorMessage): void
+    {
+        $rem = self::getLockoutRemaining($rateKey);
+        if ($rem > 0) {
+            throw new RuntimeException(str_replace('{wait}', (string)$rem, $errorMessage));
+        }
+
+        $pdo = db();
+        self::ensureRateLimitTable($pdo);
+
+        $stmt = $pdo->prepare("
+            SELECT attempts, TIMESTAMPDIFF(SECOND, window_start, NOW()) AS elapsed
+            FROM otp_rate_limits
+            WHERE rate_key = ?
+            LIMIT 1
+        ");
+        $stmt->execute([$rateKey]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row || (int)$row['elapsed'] >= $windowSeconds) {
+            $pdo->prepare("
+                INSERT INTO otp_rate_limits (rate_key, attempts, window_start, locked_until)
+                VALUES (?, 1, NOW(), NULL)
+                ON DUPLICATE KEY UPDATE attempts = 1, window_start = NOW(), locked_until = NULL
+            ")->execute([$rateKey]);
+            return;
+        }
+
+        $newAttempts = (int)$row['attempts'] + 1;
+        if ($newAttempts > $maxRequests) {
+            $pdo->prepare("
+                UPDATE otp_rate_limits
+                SET attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL ? SECOND)
+                WHERE rate_key = ?
+            ")->execute([$newAttempts, $lockoutSeconds, $rateKey]);
+            throw new RuntimeException(str_replace('{wait}', (string)$lockoutSeconds, $errorMessage));
+        }
+
+        $pdo->prepare("UPDATE otp_rate_limits SET attempts = ? WHERE rate_key = ?")
+            ->execute([$newAttempts, $rateKey]);
+    }
+
+    /**
+     * Record a failed verification attempt; locks out after $maxFailures for $lockoutSeconds.
+     * Returns true if the key just got locked out.
+     */
+    public static function recordVerifyFailure(string $rateKey, int $maxFailures = 5, int $windowSeconds = 300, int $lockoutSeconds = 300): bool
+    {
+        $pdo = db();
+        self::ensureRateLimitTable($pdo);
+
+        $stmt = $pdo->prepare("
+            SELECT attempts, TIMESTAMPDIFF(SECOND, window_start, NOW()) AS elapsed
+            FROM otp_rate_limits
+            WHERE rate_key = ?
+            LIMIT 1
+        ");
+        $stmt->execute([$rateKey]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row || (int)$row['elapsed'] >= $windowSeconds) {
+            $pdo->prepare("
+                INSERT INTO otp_rate_limits (rate_key, attempts, window_start, locked_until)
+                VALUES (?, 1, NOW(), NULL)
+                ON DUPLICATE KEY UPDATE attempts = 1, window_start = NOW(), locked_until = NULL
+            ")->execute([$rateKey]);
+            return false;
+        }
+
+        $newAttempts = (int)$row['attempts'] + 1;
+        if ($newAttempts >= $maxFailures) {
+            $pdo->prepare("
+                UPDATE otp_rate_limits
+                SET attempts = 0, locked_until = DATE_ADD(NOW(), INTERVAL ? SECOND)
+                WHERE rate_key = ?
+            ")->execute([$lockoutSeconds, $rateKey]);
+            return true;
+        }
+
+        $pdo->prepare("UPDATE otp_rate_limits SET attempts = ? WHERE rate_key = ?")
+            ->execute([$newAttempts, $rateKey]);
+        return false;
+    }
+
+    /**
+     * Clear rate limit state after successful verification.
+     */
+    public static function clearRateLimit(string $rateKey): void
+    {
+        $pdo = db();
+        self::ensureRateLimitTable($pdo);
+        $pdo->prepare("DELETE FROM otp_rate_limits WHERE rate_key = ?")->execute([$rateKey]);
+    }
+
     /**
      * Normalize a phone number for Meta WhatsApp API (digits only, prepend 91 if 10 digits)
      */
@@ -51,16 +196,27 @@ class WhatsAppService
             $envToken = trim((string)env('WHATSAPP_OTP', ''));
         }
 
+        $templateName = trim((string)env('WA_TEMPLATE_NAME', ''));
+        $feeTemplateName = trim((string)env('WA_FEE_TEMPLATE_NAME', ''));
+        $studentTemplateName = trim((string)env('WA_STUDENT_TEMPLATE_NAME', ''));
+        $studentTemplateIsAuth = (string)env('WA_STUDENT_TEMPLATE_IS_AUTH', '0') === '1';
+        $templateIsAuthEnv = env('WA_TEMPLATE_IS_AUTH', null);
+        $templateIsAuth = $templateIsAuthEnv !== null
+            ? (string)$templateIsAuthEnv === '1'
+            : ($templateName !== '' && $templateName === $studentTemplateName && $studentTemplateIsAuth);
+
         return [
             'enabled' => $dbEnabled !== null ? $dbEnabled === '1' : (env('WA_OTP_ENABLED', '1') === '1'),
             'phone_number_id' => trim((string)env('WA_PHONE_NUMBER_ID', '')),
             'access_token' => $envToken,
             'api_version' => trim((string)env('WA_API_VERSION', 'v21.0')) ?: 'v21.0',
-            'template_name' => trim((string)env('WA_TEMPLATE_NAME', '')),
+            'template_name' => $templateName,
+            'fee_template_name' => $feeTemplateName,
             'template_lang' => trim((string)env('WA_TEMPLATE_LANG', 'en')) ?: 'en',
-            'student_template_name' => trim((string)env('WA_STUDENT_TEMPLATE_NAME', '')),
+            'template_is_auth' => $templateIsAuth,
+            'student_template_name' => $studentTemplateName,
             'student_template_lang' => trim((string)env('WA_STUDENT_TEMPLATE_LANG', 'en')) ?: 'en',
-            'student_template_is_auth' => (string)env('WA_STUDENT_TEMPLATE_IS_AUTH', '0') === '1',
+            'student_template_is_auth' => $studentTemplateIsAuth,
             'mobile_1' => $dbMobile1 !== '' ? $dbMobile1 : trim((string)env('WA_OTP_MOBILE_1', '')),
             'mobile_2' => $dbMobile2 !== '' ? $dbMobile2 : trim((string)env('WA_OTP_MOBILE_2', '')),
         ];
@@ -147,6 +303,7 @@ class WhatsAppService
         }
 
         $studentName = trim((string)($details['student_name'] ?? 'Student'));
+        $studentMobile = trim((string)($details['student_mobile'] ?? ''));
         $amount = (float)($details['amount'] ?? 0);
         $amountFormatted = '₹' . number_format($amount, 2);
         $stageLabel = trim((string)($details['stage_label'] ?? 'Course Fee'));
@@ -154,8 +311,32 @@ class WhatsAppService
         $refNo = trim((string)($details['reference_no'] ?? ''));
         $collectorName = trim((string)($details['collector_name'] ?? 'Admin'));
         $extraNote = trim((string)($details['notes'] ?? ''));
+        $batchName = trim((string)($details['batch_name'] ?? ''));
+        $dueAmount = isset($details['remaining_amount']) && is_numeric($details['remaining_amount']) ? '₹' . number_format((float)$details['remaining_amount'], 2) : '';
 
         $pdo = db();
+
+        // Rate limiting: 60-second resend cooldown per user + max 5 requests per 15 minutes
+        $cdStmt = $pdo->prepare("
+            SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS elapsed
+            FROM payment_otps
+            WHERE requested_by = ?
+            ORDER BY id DESC LIMIT 1
+        ");
+        $cdStmt->execute([$requestedBy]);
+        $lastElapsed = $cdStmt->fetchColumn();
+        if ($lastElapsed !== false && (int)$lastElapsed >= 0 && (int)$lastElapsed < 60) {
+            $wait = 60 - (int)$lastElapsed;
+            throw new RuntimeException("Please wait {$wait} second(s) before requesting another WhatsApp OTP.");
+        }
+
+        self::consumeSendQuota(
+            'pay_otp_send_user_' . $requestedBy,
+            5,
+            900,
+            900,
+            'Too many OTP requests. Please wait a few minutes before requesting another OTP.'
+        );
 
         // Expire previous pending OTPs requested by this user to keep table clean
         $pdo->prepare("UPDATE payment_otps SET status = 'expired' WHERE requested_by = ? AND status = 'pending'")
@@ -185,56 +366,118 @@ class WhatsAppService
         ]);
         $otpId = (int)$pdo->lastInsertId();
 
-        // Build full readable details string
+        // Build full readable English details string for Owner WhatsApp notification
         $summaryLine = "{$stageLabel} | {$method}" . ($refNo !== '' ? " (Ref: {$refNo})" : '') . " | By: {$collectorName}";
         if ($extraNote !== '') {
             $summaryLine .= " | {$extraNote}";
         }
 
-        $textBody = "🔐 *Devangi Sewing Classes - Fee Approval OTP*\n"
+        // -------------------------------------------------------------
+        // MESSAGE 1: Full Fee Details Notification
+        // -------------------------------------------------------------
+        $detailsTextBody = "📋 *FEE PAYMENT APPROVAL REQUEST*\n"
             . "----------------------------------------\n"
-            . "Verification OTP: *{$otpCode}*\n"
-            . "(Valid for 5 minutes)\n\n"
-            . "📋 *Fee Details:*\n"
-            . "• Student: {$studentName}\n"
-            . "• Amount: {$amountFormatted}\n"
+            . "• Student Name: {$studentName}\n"
+            . ($studentMobile !== '' ? "• Student Mobile: {$studentMobile}\n" : '')
+            . "• Amount to Register: *{$amountFormatted}*\n"
             . "• Fee Type: {$stageLabel}\n"
-            . "• Mode: {$method}" . ($refNo !== '' ? " (Ref: {$refNo})" : "") . "\n"
-            . ($extraNote !== '' ? "• Note: {$extraNote}\n" : "")
-            . "• Entered By: {$collectorName}\n"
+            . "• Payment Mode: {$method}" . ($refNo !== '' ? " (Ref: {$refNo})" : "") . "\n"
+            . ($dueAmount !== '' ? "• Remaining Balance: {$dueAmount}\n" : '')
+            . ($batchName !== '' ? "• Batch Time: {$batchName}\n" : '')
+            . ($extraNote !== '' ? "• Note / Particulars: {$extraNote}\n" : '')
+            . "• Entered By Staff: {$collectorName}\n"
             . "• Time: " . date('d-M-Y, h:i A') . "\n"
             . "----------------------------------------\n"
-            . "Share this OTP with staff only if payment is received.";
+            . "⚠️ Please review the fee details above. Your approval OTP is arriving in the next message.";
 
-        // Choose template payload or direct text payload
-        if ($config['template_name'] !== '') {
-            $payload = [
+        $detailsPayload = [
+            'type' => 'text',
+            'text' => [
+                'preview_url' => false,
+                'body' => $detailsTextBody,
+            ],
+        ];
+
+        // If user configured a custom Utility template for fee details, support it optionally
+        if (!empty($config['fee_template_name'])) {
+            $detailsPayload = [
                 'type' => 'template',
                 'template' => [
-                    'name' => $config['template_name'],
+                    'name' => $config['fee_template_name'],
                     'language' => ['code' => $config['template_lang']],
                     'components' => [
                         [
                             'type' => 'body',
                             'parameters' => [
-                                ['type' => 'text', 'text' => $otpCode],
                                 ['type' => 'text', 'text' => $studentName],
+                                ['type' => 'text', 'text' => $studentMobile ?: 'N/A'],
                                 ['type' => 'text', 'text' => $amountFormatted],
-                                ['type' => 'text', 'text' => mb_substr($summaryLine, 0, 200)],
+                                ['type' => 'text', 'text' => $stageLabel],
+                                ['type' => 'text', 'text' => $method],
+                                ['type' => 'text', 'text' => $dueAmount ?: 'N/A'],
+                                ['type' => 'text', 'text' => $collectorName],
                             ],
                         ],
                     ],
                 ],
             ];
-        } else {
-            $payload = [
-                'type' => 'text',
-                'text' => [
-                    'preview_url' => false,
-                    'body' => $textBody,
-                ],
-            ];
         }
+
+        $authTemplateName = trim((string)env('WA_STUDENT_TEMPLATE_NAME', 'otp_verificatio'));
+
+        // -------------------------------------------------------------
+        // MESSAGE 1: Official Meta Fee Details Template (fee_approval_otp)
+        // -------------------------------------------------------------
+        $feeDetailsPayload = [
+            'type' => 'template',
+            'template' => [
+                'name' => 'fee_approval_otp',
+                'language' => ['code' => $config['template_lang']],
+                'components' => [
+                    [
+                        'type' => 'body',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $studentName],
+                            ['type' => 'text', 'text' => $studentMobile ?: 'N/A'],
+                            ['type' => 'text', 'text' => $amountFormatted],
+                            ['type' => 'text', 'text' => $stageLabel],
+                            ['type' => 'text', 'text' => $method . ($refNo !== '' ? " (Ref: {$refNo})" : '')],
+                            ['type' => 'text', 'text' => $dueAmount ?: 'N/A'],
+                            ['type' => 'text', 'text' => $batchName ?: 'Regular'],
+                            ['type' => 'text', 'text' => $collectorName],
+                            ['type' => 'text', 'text' => date('d-M-Y, h:i A')],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        // -------------------------------------------------------------
+        // MESSAGE 2: Official Meta Authentication OTP Template (otp_verificatio)
+        // -------------------------------------------------------------
+        $otpPayload = [
+            'type' => 'template',
+            'template' => [
+                'name' => $authTemplateName,
+                'language' => ['code' => 'en'],
+                'components' => [
+                    [
+                        'type' => 'body',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $otpCode],
+                        ],
+                    ],
+                    [
+                        'type' => 'button',
+                        'sub_type' => 'url',
+                        'index' => '0',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $otpCode],
+                        ],
+                    ],
+                ],
+            ],
+        ];
 
         $sentCount = 0;
         $errors = [];
@@ -242,15 +485,21 @@ class WhatsAppService
 
         foreach ($recipients as $phone) {
             $maskedNumbers[] = self::maskPhone($phone);
-            $res = self::sendMetaMessage($phone, $payload, $config);
-            if ($res['success']) {
+
+            // Step 1: Send the Newly Approved Official Fee Details Template (fee_approval_otp)
+            $resFee = self::sendMetaMessage($phone, $feeDetailsPayload, $config);
+
+            // Step 2: Send the Official Meta OTP Template (otp_verificatio) with Copy-Code button
+            $resOtp = self::sendMetaMessage($phone, $otpPayload, $config);
+            if ($resOtp['success'] || $resFee['success']) {
                 $sentCount++;
             } else {
-                $errors[] = self::maskPhone($phone) . ': ' . $res['error'];
+                $errors[] = self::maskPhone($phone) . ': ' . ($resOtp['error'] ?: $resFee['error']);
             }
         }
 
         if ($sentCount === 0) {
+            $pdo->prepare("UPDATE payment_otps SET status = 'expired' WHERE id = ?")->execute([$otpId]);
             throw new RuntimeException('Failed to send WhatsApp OTP: ' . implode(' | ', $errors));
         }
 
@@ -355,5 +604,249 @@ class WhatsAppService
         }
 
         return self::sendMetaMessage($toPhone, $payload, $config);
+    }
+
+    /**
+     * Send Super Admin login OTP directly via Meta WhatsApp Cloud API
+     */
+    public static function sendSuperAdminLoginOtp(string $toPhone, string $otpCode, string $adminName = 'Super Admin'): array
+    {
+        $config = self::getConfig();
+        if (!$config['enabled']) {
+            return ['success' => false, 'error' => 'disabled', 'message' => 'WhatsApp OTP is disabled in Settings.'];
+        }
+        if ($config['phone_number_id'] === '' || $config['access_token'] === '') {
+            return ['success' => false, 'error' => 'not_configured', 'message' => 'WhatsApp Meta API credentials are not configured in .env yet.'];
+        }
+
+        if ($config['student_template_name'] !== '') {
+            $components = [
+                [
+                    'type' => 'body',
+                    'parameters' => [
+                        ['type' => 'text', 'text' => $otpCode],
+                    ],
+                ],
+            ];
+            if ($config['student_template_is_auth']) {
+                $components[] = [
+                    'type' => 'button',
+                    'sub_type' => 'url',
+                    'index' => '0',
+                    'parameters' => [
+                        ['type' => 'text', 'text' => $otpCode],
+                    ],
+                ];
+            }
+
+            $payload = [
+                'type' => 'template',
+                'template' => [
+                    'name' => $config['student_template_name'],
+                    'language' => ['code' => $config['student_template_lang']],
+                    'components' => $components,
+                ],
+            ];
+        } else {
+            $textBody = "🔐 *Devangi Classes - Super Admin Login*\n"
+                . "----------------------------------------\n"
+                . "Hello {$adminName},\n"
+                . "Your Super Admin login OTP is: *{$otpCode}*\n\n"
+                . "⏱️ Valid for 5 minutes.\n"
+                . "Do NOT share this OTP with anyone.\n"
+                . "----------------------------------------\n"
+                . "Devangi Sewing Classes Surat";
+
+            $payload = [
+                'type' => 'text',
+                'text' => [
+                    'preview_url' => false,
+                    'body' => $textBody,
+                ],
+            ];
+        }
+
+        return self::sendMetaMessage($toPhone, $payload, $config);
+    }
+
+    /**
+     * Send Password Reset / Change OTP ONLY to Owner/Admin WhatsApp numbers (NEVER to staff mobile).
+     * Rate-limited (60s cooldown, 5 per 15 min) with 5-minute expiry and hashed OTP storage.
+     */
+    public static function sendPasswordResetOtpToAdmins(array $targetUser, string $requestedIdentifier, string $purpose = 'Password Reset'): array
+    {
+        $config = self::getConfig();
+        if (!$config['enabled']) {
+            throw new RuntimeException('WhatsApp OTP is disabled in Settings. Contact Owner.');
+        }
+
+        $recipients = [];
+        if ($config['mobile_1'] !== '') {
+            $recipients[] = $config['mobile_1'];
+        }
+        if ($config['mobile_2'] !== '' && self::normalizePhone($config['mobile_2']) !== self::normalizePhone($config['mobile_1'])) {
+            $recipients[] = $config['mobile_2'];
+        }
+        if (empty($recipients)) {
+            throw new RuntimeException('No Owner/Admin WhatsApp numbers configured in Settings.');
+        }
+
+        $targetUserId = (int)$targetUser['id'];
+        $pdo = db();
+        $ip = self::getClientIp();
+
+        // 60-second cooldown per target user
+        $cdStmt = $pdo->prepare("
+            SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS elapsed
+            FROM password_reset_otps
+            WHERE target_user_id = ?
+            ORDER BY id DESC LIMIT 1
+        ");
+        $cdStmt->execute([$targetUserId]);
+        $lastElapsed = $cdStmt->fetchColumn();
+        if ($lastElapsed !== false && (int)$lastElapsed >= 0 && (int)$lastElapsed < 60) {
+            $wait = 60 - (int)$lastElapsed;
+            throw new RuntimeException("Please wait {$wait} second(s) before requesting another OTP.");
+        }
+
+        self::consumeSendQuota(
+            'pwd_otp_user_' . $targetUserId,
+            5,
+            900,
+            900,
+            'Too many password OTP requests for this account. Please wait 15 minutes.'
+        );
+        self::consumeSendQuota(
+            'pwd_otp_ip_' . $ip,
+            10,
+            900,
+            900,
+            'Too many password OTP requests from this network. Please wait 15 minutes.'
+        );
+
+        $otpCode = (string)random_int(100000, 999999);
+        $otpHash = hash('sha256', $otpCode . '|' . $targetUserId);
+
+        // Expire previous pending OTPs for this user
+        $pdo->prepare("UPDATE password_reset_otps SET status = 'expired' WHERE target_user_id = ? AND status = 'pending'")
+            ->execute([$targetUserId]);
+
+        $pdo->prepare("
+            INSERT INTO password_reset_otps (
+                target_user_id, otp_hash, requested_identifier, sent_to_1, sent_to_2, status, expires_at
+            ) VALUES (?, ?, ?, ?, ?, 'pending', DATE_ADD(NOW(), INTERVAL 5 MINUTE))
+        ")->execute([
+            $targetUserId,
+            $otpHash,
+            substr($requestedIdentifier, 0, 150),
+            $recipients[0] ?? null,
+            $recipients[1] ?? null,
+        ]);
+
+        // Build Meta WhatsApp payload using the proven Authentication OTP template (otp_verificatio)
+        $authTemplateName = $config['student_template_name'] !== '' ? $config['student_template_name'] : 'otp_verificatio';
+        $payload = [
+            'type' => 'template',
+            'template' => [
+                'name' => $authTemplateName,
+                'language' => ['code' => 'en'],
+                'components' => [
+                    [
+                        'type' => 'body',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $otpCode],
+                        ],
+                    ],
+                    [
+                        'type' => 'button',
+                        'sub_type' => 'url',
+                        'index' => '0',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $otpCode],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        $sentMasks = [];
+        $errors = [];
+        foreach ($recipients as $phone) {
+            $res = self::sendMetaMessage($phone, $payload, $config);
+            if ($res['success']) {
+                $sentMasks[] = self::maskPhone($phone);
+            } else {
+                $errors[] = self::maskPhone($phone) . ': ' . ($res['error'] ?? 'Failed');
+            }
+        }
+
+        if (empty($sentMasks)) {
+            $pdo->prepare("UPDATE password_reset_otps SET status = 'expired' WHERE target_user_id = ? AND status = 'pending'")
+                ->execute([$targetUserId]);
+            throw new RuntimeException('Failed to send Owner WhatsApp OTP: ' . implode(' | ', $errors));
+        }
+
+        return [
+            'success' => true,
+            'sent_to' => $sentMasks,
+            'message' => 'Approval OTP sent to Owner WhatsApp (' . implode(', ', $sentMasks) . '). Valid for 5 minutes.',
+        ];
+    }
+
+    /**
+     * Verify a password reset/change OTP (5-min expiry, max 5 attempts, timing-safe).
+     */
+    public static function verifyPasswordResetOtp(int $targetUserId, string $otpCode): bool
+    {
+        $otpCode = trim($otpCode);
+        if (!preg_match('/^\d{6}$/', $otpCode)) {
+            throw new InvalidArgumentException('Please enter a valid 6-digit Owner WhatsApp OTP.');
+        }
+
+        $ip = self::getClientIp();
+        $verifyRateKey = 'pwd_otp_verify_' . $targetUserId . '_' . $ip;
+        $rem = self::getLockoutRemaining($verifyRateKey);
+        if ($rem > 0) {
+            throw new RuntimeException("Too many wrong OTP attempts. Try again in {$rem} second(s).");
+        }
+
+        $pdo = db();
+        $stmt = $pdo->prepare("
+            SELECT id, otp_hash, attempts
+            FROM password_reset_otps
+            WHERE target_user_id = ? AND status = 'pending' AND expires_at >= NOW()
+            ORDER BY id DESC LIMIT 1
+        ");
+        $stmt->execute([$targetUserId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if (!$row) {
+            self::recordVerifyFailure($verifyRateKey, 5, 300, 300);
+            throw new RuntimeException('OTP has expired or was not requested. Please request a new Owner OTP.');
+        }
+
+        $expectedHash = hash('sha256', $otpCode . '|' . $targetUserId);
+        if (!hash_equals($row['otp_hash'], $expectedHash)) {
+            $newAttempts = (int)$row['attempts'] + 1;
+            if ($newAttempts >= 5) {
+                $pdo->prepare("UPDATE password_reset_otps SET attempts = ?, status = 'expired' WHERE id = ?")
+                    ->execute([$newAttempts, $row['id']]);
+            } else {
+                $pdo->prepare("UPDATE password_reset_otps SET attempts = ? WHERE id = ?")
+                    ->execute([$newAttempts, $row['id']]);
+            }
+            $locked = self::recordVerifyFailure($verifyRateKey, 5, 300, 300);
+            if ($locked || $newAttempts >= 5) {
+                throw new RuntimeException('Too many wrong OTP attempts. This OTP is now expired; please request a new one.');
+            }
+            throw new RuntimeException('Invalid Owner WhatsApp OTP.');
+        }
+
+        $pdo->prepare("UPDATE password_reset_otps SET status = 'verified', verified_at = NOW() WHERE id = ?")
+            ->execute([$row['id']]);
+        self::clearRateLimit($verifyRateKey);
+        self::clearRateLimit('login_ip_' . $ip);
+
+        return true;
     }
 }

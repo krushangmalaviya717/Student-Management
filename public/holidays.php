@@ -6,7 +6,7 @@ require_once __DIR__ . '/../includes/services/HolidayService.php';
 require_once __DIR__ . '/../includes/services/BatchService.php';
 require_once __DIR__ . '/../includes/services/ExportService.php';
 require_once __DIR__ . '/../includes/components/kpi_card.php';
-require_admin();
+require_permission('holidays.manage');
 
 $pdo = db();
 $user = current_user();

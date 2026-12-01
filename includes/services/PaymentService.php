@@ -23,7 +23,14 @@ class PaymentService
             return false;
         }
 
-        // Enforce rate limit (per user/session)
+        // Enforce rate limit (DB-backed per user + session fallback)
+        $dbRateKey = 'pay_pin_verify_user_' . $userId;
+        $dbLockRem = WhatsAppService::getLockoutRemaining($dbRateKey);
+        if ($dbLockRem > 0) {
+            $mins = max(1, (int)ceil($dbLockRem / 60));
+            throw new RuntimeException("Too many failed PIN/OTP attempts. Please wait {$mins} minute(s) before trying again.");
+        }
+
         $rateKey = '_pin_verify_attempts_' . $userId;
         if (session_status() === PHP_SESSION_ACTIVE) {
             $state = $_SESSION[$rateKey] ?? ['attempts' => 0, 'locked_until' => 0];
@@ -34,43 +41,13 @@ class PaymentService
             }
         }
 
-        $verified = false;
+        // Verify strictly via 6-digit Owner WhatsApp OTP (no Master PIN or password fallback)
+        $verified = WhatsAppService::verifyOtp($pin);
 
-        // 1. Check 6-digit WhatsApp OTP first
-        if (WhatsAppService::verifyOtp($pin)) {
-            $verified = true;
-        }
-
-        $pdo = db();
-
-        // 2. Check explicitly configured Master Payment Secret PIN (no insecure '1234' fallback)
-        if (!$verified) {
-            $configuredPin = trim((string)get_setting('payment_secret_pin', ''));
-            if ($configuredPin !== '') {
-                $hashInfo = password_get_info($configuredPin);
-                if (!empty($hashInfo['algo'])) {
-                    $verified = password_verify($pin, $configuredPin);
-                } elseif (hash_equals($configuredPin, $pin)) {
-                    // Transparently upgrade legacy plaintext configured PIN to bcrypt hash
-                    $verified = true;
-                    set_setting('payment_secret_pin', password_hash($pin, PASSWORD_DEFAULT), $userId);
-                }
-            }
-
-            // Master PIN fallback: allow "1" as requested by admin
-            if (!$verified && $pin === '1') {
-                $verified = true;
-            }
-        }
-
-        // 3. Also check if the user entered their own account login password
-        if (!$verified) {
-            $stmt = $pdo->prepare("SELECT password_hash FROM users WHERE id = ? LIMIT 1");
-            $stmt->execute([$userId]);
-            $hash = $stmt->fetchColumn();
-            if ($hash && password_verify($pin, $hash)) {
-                $verified = true;
-            }
+        if ($verified) {
+            WhatsAppService::clearRateLimit($dbRateKey);
+        } else {
+            WhatsAppService::recordVerifyFailure($dbRateKey, 5, 300, 300);
         }
 
         if (session_status() === PHP_SESSION_ACTIVE) {
@@ -284,6 +261,9 @@ class PaymentService
 
         if ($amount <= 0) {
             throw new InvalidArgumentException('Payment amount must be greater than zero.');
+        }
+        if (abs($amount - round($amount)) > 0.0001) {
+            throw new InvalidArgumentException('Payment amount must be a whole integer (no decimals allowed).');
         }
 
         // 1. SECURITY PASSWORD / PIN VALIDATION

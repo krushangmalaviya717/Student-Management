@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
-require_super_admin();
+require_permission('audit.view');
 
 $pdo = db();
 $entityType = trim($_GET['entity_type'] ?? '');
