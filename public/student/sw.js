@@ -1,4 +1,4 @@
-const CACHE_NAME = 'devangi-student-v9';
+const CACHE_NAME = 'devangi-student-v10';
 const ASSETS_TO_CACHE = [
   '/public/student/login.php',
   '/public/student/dashboard.php',
@@ -44,6 +44,57 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     fetch(e.request).catch(() => {
       return caches.match(e.request);
+    })
+  );
+});
+
+// Web Push Notification Handler (Android & iOS PWA)
+self.addEventListener('push', (e) => {
+  let data = {
+    title: 'Devangi Student',
+    body: 'તમારા માટે નવો મેસેજ છે.',
+    url: '/public/student/notices.php',
+    icon: '/public/student/assets/icon-192.png?v=9',
+    badge: '/public/student/assets/icon-192.png?v=9',
+    tag: 'devangi-push'
+  };
+
+  if (e.data) {
+    try {
+      const parsed = e.data.json();
+      data = Object.assign(data, parsed);
+    } catch (err) {
+      data.body = e.data.text() || data.body;
+    }
+  }
+
+  e.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: data.icon,
+      badge: data.badge,
+      tag: data.tag,
+      vibrate: [150, 80, 150],
+      data: { url: data.url || '/public/student/notices.php' }
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const targetUrl = (e.notification.data && e.notification.data.url) || '/public/student/notices.php';
+
+  e.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if (client.url.includes('/public/student/') && 'focus' in client) {
+          client.navigate(targetUrl);
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetUrl);
+      }
     })
   );
 });

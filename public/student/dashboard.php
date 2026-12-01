@@ -146,6 +146,24 @@ if ($s['entry_date'] && $s['final_expiry_date']) {
     </button>
 </div>
 
+<!-- Mobile Push Notification Opt-In Card (auto-shown when permission is default) -->
+<div id="pushNotifyCard" class="mb-3" style="display:none; background:#ffffff; border:1px solid #dbeafe; border-left:4px solid #2563eb; border-radius:14px; padding:14px 16px; box-shadow:0 4px 14px rgba(15,23,42,0.05);">
+    <div class="d-flex align-items-center justify-content-between gap-2">
+        <div class="d-flex align-items-center gap-2">
+            <div style="width:38px;height:38px;border-radius:10px;background:#eff6ff;color:#1e3a8a;display:flex;align-items:center;justify-content:center;font-size:1.2rem;flex-shrink:0;">
+                <i class="bi bi-bell-fill"></i>
+            </div>
+            <div>
+                <div class="fw-bold text-dark" style="font-size:0.9rem;">નોટિફિકેશન ચાલુ કરો</div>
+                <div class="text-muted" style="font-size:0.76rem;">ક્લાસની નોટિસ, રજા અને ફી અપડેટ્સ મોબાઇલમાં મેળવો</div>
+            </div>
+        </div>
+        <button type="button" class="btn btn-sm btn-primary rounded-pill px-3 fw-bold flex-shrink-0" onclick="enableStudentPushNotifications();">
+            Allow
+        </button>
+    </div>
+</div>
+
 <!-- Hero Card -->
 <div class="hero-card">
     <div class="d-flex justify-content-between align-items-start mb-2">

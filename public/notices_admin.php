@@ -3,6 +3,7 @@ $pageTitle = 'Manage Student Notices';
 require_once __DIR__ . '/../includes/auth.php';
 require_permission('notices.manage');
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/services/WebPushService.php';
 
 $batches = db()->query("SELECT id, name FROM batches WHERE is_active = 1")->fetchAll();
 
@@ -26,7 +27,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute([$title, $content, $batchId, $priority, current_user()['id']]);
             log_audit('notice', (int)db()->lastInsertId(), 'create', null, ['title' => $title, 'priority' => $priority]);
 
-            flash('success', 'Notice published successfully.');
+            $pushSummary = '';
+            try {
+                $pushRes = WebPushService::broadcastToStudents(
+                    $title,
+                    mb_substr($content, 0, 140),
+                    '/public/student/notices.php',
+                    $batchId
+                );
+                if (($pushRes['sent'] ?? 0) > 0) {
+                    $pushSummary = ' (' . $pushRes['sent'] . ' mobile push sent)';
+                }
+            } catch (Throwable $e) {
+                // Keep notice publish non-blocking
+            }
+
+            flash('success', 'Notice published successfully.' . $pushSummary);
             redirect('public/notices_admin.php');
         }
     } elseif (isset($_POST['update_notice_id'])) {

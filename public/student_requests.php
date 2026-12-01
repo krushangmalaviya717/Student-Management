@@ -3,6 +3,7 @@ $pageTitle = 'Student Leave & Extension Requests';
 require_once __DIR__ . '/../includes/auth.php';
 require_permission('requests.manage');
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/services/WebPushService.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
@@ -18,6 +19,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
         $stmt->execute([$action, $adminNote, current_user()['id'], $requestId]);
         log_audit('student_request', $requestId, $action, null, ['admin_note' => $adminNote]);
+
+        try {
+            $reqRow = db()->prepare("SELECT student_id, request_type FROM student_leave_requests WHERE id = ?");
+            $reqRow->execute([$requestId]);
+            $reqData = $reqRow->fetch(PDO::FETCH_ASSOC);
+            if ($reqData && !empty($reqData['student_id'])) {
+                $statusEmoji = $action === 'approved' ? '✅' : '❌';
+                $statusText = $action === 'approved' ? 'મંજૂર (Approved)' : 'નામંજૂર (Rejected)';
+                $typeLabel = ($reqData['request_type'] ?? '') === 'extension' ? 'Extension Request' : 'Leave Request';
+                WebPushService::sendToStudent(
+                    (int)$reqData['student_id'],
+                    "{$statusEmoji} {$typeLabel} {$statusText}",
+                    $adminNote !== '' ? $adminNote : "તમારી {$typeLabel} {$statusText} કરવામાં આવી છે.",
+                    '/public/student/requests.php'
+                );
+            }
+        } catch (Throwable $e) {
+            // Non-blocking
+        }
 
         flash('success', 'Request marked as ' . strtoupper($action) . '.');
         redirect('public/student_requests.php');

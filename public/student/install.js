@@ -296,6 +296,7 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/public/student/sw.js', { scope: '/public/student/' })
       .then((reg) => {
         console.log('PWA: Service Worker Active:', reg.scope);
+        initStudentPush(reg);
         if (reg.waiting && isRunningStandalone()) {
           waitingWorker = reg.waiting;
           showAppUpdatePrompt(true);
@@ -314,3 +315,69 @@ if ('serviceWorker' in navigator) {
       .catch((err) => console.warn('PWA: SW note:', err));
   });
 }
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+async function subscribeStudentDevice(reg) {
+  const keyRes = await fetch('/public/student/push_subscribe.php', { credentials: 'same-origin' });
+  if (!keyRes.ok) return false;
+  const keyData = await keyRes.json();
+  if (!keyData.success || !keyData.publicKey) return false;
+
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+    });
+  }
+
+  const saveRes = await fetch('/public/student/push_subscribe.php', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'subscribe', subscription: sub.toJSON() }),
+  });
+  return saveRes.ok;
+}
+
+function initStudentPush(reg) {
+  if (!('Notification' in window) || !('PushManager' in window)) return;
+  const card = document.getElementById('pushNotifyCard');
+
+  if (Notification.permission === 'granted') {
+    if (card) card.style.display = 'none';
+    subscribeStudentDevice(reg).catch(() => {});
+  } else if (Notification.permission === 'default') {
+    if (card) card.style.display = 'block';
+  }
+}
+
+window.enableStudentPushNotifications = async function() {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+  const card = document.getElementById('pushNotifyCard');
+  try {
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') {
+      const reg = await navigator.serviceWorker.ready;
+      await subscribeStudentDevice(reg);
+      if (card) {
+        card.innerHTML = '<div class="text-success fw-bold small"><i class="bi bi-check-circle-fill me-1"></i> મોબાઇલ નોટિફિકેશન ચાલુ થઈ ગયા છે!</div>';
+        setTimeout(() => { card.style.display = 'none'; }, 2500);
+      }
+    } else if (permission === 'denied' && card) {
+      card.style.display = 'none';
+    }
+  } catch (err) {
+    console.warn('Push enable error:', err);
+  }
+};

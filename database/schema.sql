@@ -671,3 +671,20 @@ CREATE TABLE IF NOT EXISTS expenses (
     FOREIGN KEY (paid_by) REFERENCES users(id) ON DELETE SET NULL,
     INDEX idx_expenses_date (expense_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------
+-- 22. WEB PUSH SUBSCRIPTIONS (Mobile Push Notifications)
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT UNSIGNED DEFAULT NULL,
+    endpoint TEXT NOT NULL,
+    endpoint_hash CHAR(64) NOT NULL UNIQUE,
+    p256dh VARCHAR(255) NOT NULL,
+    auth VARCHAR(255) NOT NULL,
+    user_agent VARCHAR(255) DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    INDEX idx_push_student (student_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
