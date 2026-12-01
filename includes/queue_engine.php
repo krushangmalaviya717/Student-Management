@@ -61,18 +61,18 @@ function confirm_form_payment(int $studentId, int $userId): void
             if ($stMobile !== '') {
                 $prefBatchLabel = 'Any Available Batch';
                 if (!empty($student['preferred_batch_id'])) {
-                    $bStmt = $pdo->prepare("SELECT name, time_slot FROM batches WHERE id = ?");
+                    $bStmt = $pdo->prepare("SELECT name FROM batches WHERE id = ?");
                     $bStmt->execute([(int)$student['preferred_batch_id']]);
                     $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
                     if ($bRow) {
-                        $prefBatchLabel = trim((string)$bRow['name']) . (!empty($bRow['time_slot']) ? ' (' . $bRow['time_slot'] . ')' : '');
+                        $prefBatchLabel = trim((string)$bRow['name']);
                     }
                 }
 
                 $ledger = PaymentService::getStudentFeeLedger($studentId);
-                $totalFee = (float)($ledger['total_payable'] ?? ($ledger['total_fee'] ?? 0));
-                $totalPaid = (float)($ledger['total_paid'] ?? 0);
-                $totalDue = max(0, (float)($ledger['total_due'] ?? 0));
+                $totalFee = (float)($ledger['total_fee_overall'] ?? ($ledger['total_course_fee'] ?? 0));
+                $totalPaid = (float)($ledger['total_paid_overall'] ?? ($ledger['total_paid'] ?? 0));
+                $totalDue = max(0, (float)($ledger['total_due_overall'] ?? ($ledger['total_due'] ?? 0)));
 
                 WhatsAppService::sendStudentAdmissionConfirmation($stMobile, [
                     'student_name' => trim((string)($student['name'] ?? 'Student')),
@@ -86,7 +86,7 @@ function confirm_form_payment(int $studentId, int $userId): void
                 ]);
             }
         } catch (Throwable $notifyErr) {
-            // Keep form confirmation non-blocking
+            try { log_audit('whatsapp', $studentId, 'admission_notify_error', null, ['error' => $notifyErr->getMessage()]); } catch (Throwable $ignored) {}
         }
     } catch (Throwable $e) {
         $pdo->rollBack();
