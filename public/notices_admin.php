@@ -35,11 +35,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     '/public/student/notices.php',
                     $batchId
                 );
-                if (($pushRes['sent'] ?? 0) > 0) {
-                    $pushSummary = ' (' . $pushRes['sent'] . ' mobile push sent)';
+                $sent = (int)($pushRes['sent'] ?? 0);
+                $failed = (int)($pushRes['failed'] ?? 0);
+                if ($sent > 0) {
+                    $pushSummary = " (📱 {$sent} mobile push sent" . ($failed > 0 ? ", {$failed} failed" : '') . ")";
+                } else {
+                    $subCount = WebPushService::getSubscriptionCount();
+                    $pushSummary = $subCount === 0
+                        ? ' (0 devices subscribed — Student App માં Allow Notifications કરો)'
+                        : " (0 matched for target batch; {$subCount} total subscribed)";
                 }
             } catch (Throwable $e) {
-                // Keep notice publish non-blocking
+                $pushSummary = ' (Push note: ' . $e->getMessage() . ')';
             }
 
             flash('success', 'Notice published successfully.' . $pushSummary);
@@ -79,6 +86,11 @@ $notices = db()->query(
      LEFT JOIN users u ON n.created_by = u.id
      ORDER BY n.created_at DESC"
 )->fetchAll();
+
+$pushDeviceCount = 0;
+try {
+    $pushDeviceCount = WebPushService::getSubscriptionCount();
+} catch (Throwable $e) {}
 
 require_once __DIR__ . '/../includes/layout_header.php';
 ?>
@@ -143,6 +155,9 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <h2>Post New Notice</h2>
                 <small class="muted">Publish an announcement to the Student Portal.</small>
             </div>
+            <span class="badge <?= $pushDeviceCount > 0 ? 'badge-blue' : 'badge-gray' ?>" title="Subscribed Student Devices for Mobile Push">
+                📱 <?= $pushDeviceCount ?> Push Devices
+            </span>
         </div>
 
         <form method="POST" action="">

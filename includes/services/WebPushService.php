@@ -336,6 +336,16 @@ class WebPushService
     }
 
     /**
+     * Count total subscribed mobile/browser devices.
+     */
+    public static function getSubscriptionCount(): int
+    {
+        $pdo = db();
+        self::ensureTable($pdo);
+        return (int)$pdo->query("SELECT COUNT(*) FROM push_subscriptions")->fetchColumn();
+    }
+
+    /**
      * Send push notification to all active subscribed students (optionally filtered by batch_id).
      */
     public static function broadcastToStudents(string $title, string $body, string $url = '/public/student/notices.php', ?int $batchId = null): array
@@ -348,9 +358,9 @@ class WebPushService
                 SELECT ps.*
                 FROM push_subscriptions ps
                 INNER JOIN students s ON s.id = ps.student_id
-                WHERE s.batch_id = ?
+                WHERE (s.joined_batch_id = ? OR s.secondary_batch_id = ?)
             ");
-            $stmt->execute([$batchId]);
+            $stmt->execute([$batchId, $batchId]);
             $subs = $stmt->fetchAll(PDO::FETCH_ASSOC);
         } else {
             $subs = $pdo->query("SELECT * FROM push_subscriptions")->fetchAll(PDO::FETCH_ASSOC);
