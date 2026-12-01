@@ -654,3 +654,20 @@ CREATE TABLE IF NOT EXISTS student_login_otps (
     INDEX idx_login_otp_lookup (mobile, otp_code, status),
     INDEX idx_login_otp_expiry (expires_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- ---------------------------------------------------------
+-- 21. DAILY EXPENSES (KHARCHO)
+-- ---------------------------------------------------------
+CREATE TABLE IF NOT EXISTS expenses (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    expense_date DATE NOT NULL,
+    title VARCHAR(180) NOT NULL,
+    category VARCHAR(80) NOT NULL DEFAULT 'General',
+    amount DECIMAL(10,2) NOT NULL,
+    payment_method ENUM('cash','upi','bank_transfer','other') NOT NULL DEFAULT 'cash',
+    notes VARCHAR(255) DEFAULT NULL,
+    paid_by INT UNSIGNED DEFAULT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (paid_by) REFERENCES users(id) ON DELETE SET NULL,
+    INDEX idx_expenses_date (expense_date)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

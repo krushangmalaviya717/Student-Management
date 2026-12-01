@@ -61,6 +61,8 @@ function get_permission_groups(): array
                 'payments.export'         => 'Export Payment History / Dues CSV',
                 'payments.delete'         => 'Cancel / Delete Receipts (OTP Required)',
                 'payments.manual_receipt' => 'Issue Manual / Temp Receipts',
+                'expenses.view'           => 'View Daily Expenses & Closing Report',
+                'expenses.manage'         => 'Add / Delete Daily Expenses & Send Report',
             ],
         ],
         'reports' => [
@@ -117,6 +119,7 @@ function default_permissions_for_role(string $roleName): array
             'staff.view', 'staff.manage', 'staff.delete', 'staff.attendance', 'staff.payroll',
             'holidays.manage', 'holidays.delete',
             'payments.collect', 'payments.history', 'payments.export', 'payments.delete', 'payments.manual_receipt',
+            'expenses.view', 'expenses.manage',
             'reports.view', 'reports.export',
             'requests.manage', 'notices.manage',
         ];

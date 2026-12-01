@@ -1,0 +1,17 @@
+name: Daily 7:10 PM Closing Report
+
+on:
+  schedule:
+    # 13:40 UTC = 19:10 IST (7:10 PM IST) every day
+    - cron: '40 13 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-daily-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Daily Fees & Expense WhatsApp Report
+        run: |
+          BASE_URL="${{ secrets.DAILY_REPORT_URL || 'https://devangistudent.com/api/daily_report_cron.php' }}"
+          API_KEY="${{ secrets.API_SECRET_KEY || 'devangi_secret_api_key_2026' }}"
+          curl -fsS "${BASE_URL}?key=${API_KEY}"

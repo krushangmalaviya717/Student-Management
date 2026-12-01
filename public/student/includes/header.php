@@ -285,25 +285,31 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
     var topBar = document.getElementById('dsTopProgress');
     var firstOpen = !document.documentElement.classList.contains('ds-no-splash');
 
+    var skeletonTimer = null;
+
     function hideSplash() {
         if (!splash) return;
         splash.classList.add('is-hidden');
     }
 
     function startContentSkeleton(clickedNavItem) {
-        if (topBar) topBar.classList.add('is-active');
-        if (document.querySelector('.container-app')) {
-            document.body.classList.add('ds-content-loading');
-        }
         if (clickedNavItem) {
             document.querySelectorAll('.mobile-bottom-nav .nav-item').forEach(function(item) {
                 item.classList.remove('active');
             });
             clickedNavItem.classList.add('active');
         }
+        clearTimeout(skeletonTimer);
+        skeletonTimer = setTimeout(function() {
+            if (topBar) topBar.classList.add('is-active');
+            if (document.querySelector('.container-app')) {
+                document.body.classList.add('ds-content-loading');
+            }
+        }, 150);
     }
 
     function stopContentSkeleton() {
+        clearTimeout(skeletonTimer);
         document.body.classList.remove('ds-content-loading');
         if (topBar) {
             topBar.classList.remove('is-active');
@@ -312,12 +318,16 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
     }
 
     if (firstOpen) {
-        window.addEventListener('load', function() {
+        if (document.readyState === 'complete') {
             try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
-            if (loaderText) loaderText.textContent = 'સ્વાગત છે!';
-            setTimeout(hideSplash, 480);
-        });
-        setTimeout(hideSplash, 4500);
+            hideSplash();
+        } else {
+            window.addEventListener('load', function() {
+                try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
+                hideSplash();
+            });
+            setTimeout(hideSplash, 4500);
+        }
     } else {
         hideSplash();
     }
