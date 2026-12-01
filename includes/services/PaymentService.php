@@ -378,11 +378,11 @@ class PaymentService
                 $batchIdForMsg = (int)($stInfo['joined_batch_id'] ?? ($stInfo['preferred_batch_id'] ?? 0));
                 $batchLabel = 'Regular Batch';
                 if ($batchIdForMsg > 0) {
-                    $bStmt = $pdo->prepare("SELECT name, time_slot FROM batches WHERE id = ?");
+                    $bStmt = $pdo->prepare("SELECT name FROM batches WHERE id = ?");
                     $bStmt->execute([$batchIdForMsg]);
                     $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
                     if ($bRow) {
-                        $batchLabel = trim((string)$bRow['name']) . (!empty($bRow['time_slot']) ? ' (' . $bRow['time_slot'] . ')' : '');
+                        $batchLabel = trim((string)$bRow['name']);
                     }
                 }
 

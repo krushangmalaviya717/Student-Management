@@ -92,13 +92,10 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
             require_once __DIR__ . '/services/WhatsAppService.php';
             require_once __DIR__ . '/services/WebPushService.php';
 
-            $batchStmt = $pdo->prepare("SELECT name, time_slot FROM batches WHERE id = ?");
+            $batchStmt = $pdo->prepare("SELECT name FROM batches WHERE id = ?");
             $batchStmt->execute([$batchId]);
             $batchRow = $batchStmt->fetch(PDO::FETCH_ASSOC);
             $batchLabel = trim((string)($batchRow['name'] ?? 'Regular Batch'));
-            if (!empty($batchRow['time_slot'])) {
-                $batchLabel .= ' (' . $batchRow['time_slot'] . ')';
-            }
 
             $stName = trim((string)($student['name'] ?? 'Student'));
             $stMobile = trim((string)($student['student_mobile'] ?? ''));
