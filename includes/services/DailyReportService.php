@@ -142,8 +142,8 @@ class DailyReportService
                 p.notes,
                 p.collected_by,
                 p.payment_date,
-                COALESCE(NULLIF(TRIM(s.full_name), ''), CONCAT('Student #', p.student_id)) AS student_name,
-                s.mobile AS student_mobile,
+                COALESCE(NULLIF(TRIM(s.name), ''), CONCAT('Student #', p.student_id)) AS student_name,
+                s.student_mobile AS student_mobile,
                 COALESCE(u.name, 'System / Online') AS collected_by_name
             FROM payments p
             LEFT JOIN students s ON s.id = p.student_id
@@ -358,16 +358,24 @@ class DailyReportService
             ? implode(' | ', $expenseParts)
             : 'No expenses recorded today';
 
+        $fmtRs = static function (float $val): string {
+            $rounded = round($val, 2);
+            $num = (fmod($rounded, 1.0) == 0.0)
+                ? number_format($rounded, 0)
+                : rtrim(rtrim(number_format($rounded, 2), '0'), '.');
+            return '₹' . $num . '/-';
+        };
+
         $params = [
             ['type' => 'text', 'text' => self::sanitizeTemplateParam($dateFormatted)],
             ['type' => 'text', 'text' => self::sanitizeTemplateParam((string)$s['payment_count'], '0')],
-            ['type' => 'text', 'text' => self::sanitizeTemplateParam('₹' . number_format($s['total_fees'], 2))],
-            ['type' => 'text', 'text' => self::sanitizeTemplateParam('₹' . number_format($s['cash_fees'], 2))],
-            ['type' => 'text', 'text' => self::sanitizeTemplateParam('₹' . number_format($s['online_fees'], 2))],
+            ['type' => 'text', 'text' => self::sanitizeTemplateParam($fmtRs((float)$s['total_fees']))],
+            ['type' => 'text', 'text' => self::sanitizeTemplateParam($fmtRs((float)$s['cash_fees']))],
+            ['type' => 'text', 'text' => self::sanitizeTemplateParam($fmtRs((float)$s['online_fees']))],
             ['type' => 'text', 'text' => self::sanitizeTemplateParam($staffSummary)],
-            ['type' => 'text', 'text' => self::sanitizeTemplateParam('₹' . number_format($s['total_expenses'], 2))],
+            ['type' => 'text', 'text' => self::sanitizeTemplateParam($fmtRs((float)$s['total_expenses']))],
             ['type' => 'text', 'text' => self::sanitizeTemplateParam($expenseSummary)],
-            ['type' => 'text', 'text' => self::sanitizeTemplateParam('₹' . number_format($s['net_cash_in_hand'], 2))],
+            ['type' => 'text', 'text' => self::sanitizeTemplateParam($fmtRs((float)$s['net_cash_in_hand']))],
         ];
 
         return [

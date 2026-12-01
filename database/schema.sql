@@ -200,23 +200,36 @@ CREATE TABLE IF NOT EXISTS student_course_enrollments (
     INDEX idx_sce_student (student_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- Alumni extra-days / batch practice bookings (only for completed students)
+-- Alumni extra-days / batch practice bookings (supports waiting queue & manual old students)
 CREATE TABLE IF NOT EXISTS alumni_practice_bookings (
     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    student_id INT UNSIGNED NOT NULL,
+    student_id INT UNSIGNED DEFAULT NULL,
+    student_name VARCHAR(150) DEFAULT NULL,
+    student_mobile VARCHAR(20) DEFAULT NULL,
+    is_manual_alumni TINYINT(1) NOT NULL DEFAULT 0,
     batch_id INT UNSIGNED NOT NULL,
     days_count INT UNSIGNED NOT NULL,
     rate_per_day DECIMAL(10,2) NOT NULL,
     total_amount DECIMAL(10,2) NOT NULL,
-    start_date DATE NOT NULL,
-    end_date DATE NOT NULL,
+    status ENUM('waiting','joined','completed','cancelled') NOT NULL DEFAULT 'waiting',
+    start_date DATE DEFAULT NULL,
+    end_date DATE DEFAULT NULL,
+    payment_status ENUM('pending','paid') NOT NULL DEFAULT 'pending',
+    payment_method ENUM('cash','upi','bank_transfer','card','other') DEFAULT NULL,
+    payment_reference VARCHAR(100) DEFAULT NULL,
+    receipt_no VARCHAR(30) DEFAULT NULL,
+    paid_at DATETIME DEFAULT NULL,
     payment_id INT UNSIGNED DEFAULT NULL,
     notes VARCHAR(255) DEFAULT NULL,
     created_by INT UNSIGNED DEFAULT NULL,
+    joined_by INT UNSIGNED DEFAULT NULL,
+    joined_at DATETIME DEFAULT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL,
     FOREIGN KEY (batch_id) REFERENCES batches(id),
-    INDEX idx_apb_student (student_id)
+    INDEX idx_apb_student (student_id),
+    INDEX idx_apb_batch_status (batch_id, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ---------------------------------------------------------

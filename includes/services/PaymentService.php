@@ -351,6 +351,74 @@ class PaymentService
                 confirm_form_payment($studentId, $collectedBy);
             }
 
+            // Send Fee Payment Confirmation via Mobile Push + WhatsApp to the Student (non-blocking)
+            try {
+                require_once __DIR__ . '/WhatsAppService.php';
+                require_once __DIR__ . '/WebPushService.php';
+
+                $stInfo = $ledger['student'] ?? [];
+                $stName = trim((string)($stInfo['name'] ?? 'Student'));
+                $stMobile = trim((string)($stInfo['student_mobile'] ?? ''));
+                $stageLabels = [
+                    'form_fee' => 'Form Fee',
+                    'joining_fee' => 'Joining Fee',
+                    'second_payment' => '2nd Installment',
+                    'extension_fee' => 'Extension Fee',
+                    'other' => 'Course Fee',
+                ];
+                $stageLabel = $stageLabels[$stage] ?? ucfirst($stage);
+                $modeLabel = strtoupper($method);
+                $remainingAfter = max(0, (float)($ledger['total_due'] ?? 0) - $amount);
+                $remainingFormatted = $remainingAfter <= 0.01
+                    ? '₹0/- (Paid in Full)'
+                    : WhatsAppService::formatRupeesClean($remainingAfter);
+                $totalFee = (float)($ledger['total_payable'] ?? ($ledger['total_fee'] ?? 0));
+                $totalPaidAfter = (float)($ledger['total_paid'] ?? 0) + $amount;
+
+                $batchIdForMsg = (int)($stInfo['joined_batch_id'] ?? ($stInfo['preferred_batch_id'] ?? 0));
+                $batchLabel = 'Regular Batch';
+                if ($batchIdForMsg > 0) {
+                    $bStmt = $pdo->prepare("SELECT name, time_slot FROM batches WHERE id = ?");
+                    $bStmt->execute([$batchIdForMsg]);
+                    $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
+                    if ($bRow) {
+                        $batchLabel = trim((string)$bRow['name']) . (!empty($bRow['time_slot']) ? ' (' . $bRow['time_slot'] . ')' : '');
+                    }
+                }
+
+                $collectorName = 'Admin';
+                if ($collectedBy > 0) {
+                    $uStmt = $pdo->prepare("SELECT name FROM users WHERE id = ?");
+                    $uStmt->execute([$collectedBy]);
+                    $uName = $uStmt->fetchColumn();
+                    if ($uName) $collectorName = (string)$uName;
+                }
+
+                WebPushService::sendToStudent(
+                    $studentId,
+                    '✅ ફી જમા થઈ ગઈ (Fee Received)',
+                    "₹" . number_format($amount, 0) . "/- ({$stageLabel}) રસીદ #{$receiptNo} જમા થઈ ગઈ છે.",
+                    '/public/student/fees.php'
+                );
+
+                if ($stMobile !== '') {
+                    WhatsAppService::sendStudentFeeConfirmation($stMobile, [
+                        'student_name' => $stName,
+                        'amount' => $amount,
+                        'receipt_no' => $receiptNo,
+                        'batch_name' => $batchLabel,
+                        'stage_mode' => "{$stageLabel} ({$modeLabel})",
+                        'total_fee' => $totalFee,
+                        'total_paid' => $totalPaidAfter,
+                        'remaining_balance' => $remainingFormatted,
+                        'received_and_time' => $collectorName . ' • ' . date('d-M-Y, h:i A'),
+                        'app_url' => 'https://devangistudent.com/public/student/fees.php',
+                    ]);
+                }
+            } catch (Throwable $notifyErr) {
+                // Keep payment recording non-blocking
+            }
+
             return $paymentId;
         } catch (Throwable $e) {
             $pdo->rollBack();

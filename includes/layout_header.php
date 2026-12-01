@@ -65,6 +65,12 @@ $businessName = get_setting('business_name', 'Devangi Sewing Classes');
                 <span>Waiting List</span>
             </a>
             <?php endif; ?>
+            <?php if (has_any_permission(['students.view', 'students.waiting_list'])): ?>
+            <a href="<?= url('public/alumni_practice.php') ?>" class="<?= str_contains($currentScript, 'alumni_practice.php') ? 'active' : '' ?>">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                <span>Alumni Practice</span>
+            </a>
+            <?php endif; ?>
             <?php if (has_permission('batches.view')): ?>
             <a href="<?= url('public/batches.php') ?>" class="<?= str_contains($currentScript, 'batches.php') ? 'active' : '' ?>">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>

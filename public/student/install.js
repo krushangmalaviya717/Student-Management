@@ -350,34 +350,121 @@ async function subscribeStudentDevice(reg) {
   return saveRes.ok;
 }
 
+const DEVANGI_PUSH_OPT_OUT_KEY = 'devangi_push_opt_out';
+
+function isPushOptedOut() {
+  try { return localStorage.getItem(DEVANGI_PUSH_OPT_OUT_KEY) === '1'; } catch (e) { return false; }
+}
+
+function setPushOptOut(val) {
+  try {
+    if (val) localStorage.setItem(DEVANGI_PUSH_OPT_OUT_KEY, '1');
+    else localStorage.removeItem(DEVANGI_PUSH_OPT_OUT_KEY);
+  } catch (e) {}
+}
+
 function initStudentPush(reg) {
-  if (!('Notification' in window) || !('PushManager' in window)) return;
+  if (!('Notification' in window) || !('PushManager' in window)) {
+    syncPushToggleUI(false, 'આ બ્રાઉઝર/ડિવાઇસમાં સપોર્ટ નથી');
+    return;
+  }
+
   const card = document.getElementById('pushNotifyCard');
+  const optedOut = isPushOptedOut();
+
+  if (optedOut) {
+    if (card) card.style.display = 'none';
+    syncPushToggleUI(false, 'બંધ છે (તમે બંધ કરેલ છે)');
+    return;
+  }
 
   if (Notification.permission === 'granted') {
     if (card) card.style.display = 'none';
-    subscribeStudentDevice(reg).catch(() => {});
+    subscribeStudentDevice(reg).then((ok) => {
+      syncPushToggleUI(true, ok ? 'ચાલુ છે (ON)' : 'ચાલુ છે');
+    }).catch(() => {});
   } else if (Notification.permission === 'default') {
     if (card) card.style.display = 'block';
+    syncPushToggleUI(true, 'મંજૂરી બાકી (પ્રથમ ટૅપ પર ચાલુ થશે)');
+
+    // Automatically request permission on the student's very first tap so they don't have to search for settings
+    if (document.getElementById('pushNotifyCard') || document.querySelector('.container-app')) {
+      const autoAskOnce = function() {
+        document.removeEventListener('click', autoAskOnce, true);
+        if (isPushOptedOut() || Notification.permission !== 'default') return;
+        window.enableStudentPushNotifications();
+      };
+      document.addEventListener('click', autoAskOnce, { once: true, capture: true });
+    }
+  } else {
+    if (card) card.style.display = 'none';
+    syncPushToggleUI(false, 'ફોન સેટિંગ્સમાંથી બ્લોક કરેલ છે');
   }
 }
 
+function syncPushToggleUI(isOn, statusText) {
+  const toggle = document.getElementById('studentPushToggle');
+  const label = document.getElementById('studentPushStatusText');
+  if (toggle) toggle.checked = !!isOn;
+  if (label && statusText) label.textContent = statusText;
+}
+
 window.enableStudentPushNotifications = async function() {
-  if (!('Notification' in window) || !('serviceWorker' in navigator)) return;
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) return false;
   const card = document.getElementById('pushNotifyCard');
   try {
+    setPushOptOut(false);
     const permission = await Notification.requestPermission();
     if (permission === 'granted') {
       const reg = await navigator.serviceWorker.ready;
       await subscribeStudentDevice(reg);
+      syncPushToggleUI(true, 'ચાલુ છે (ON)');
       if (card) {
         card.innerHTML = '<div class="text-success fw-bold small"><i class="bi bi-check-circle-fill me-1"></i> મોબાઇલ નોટિફિકેશન ચાલુ થઈ ગયા છે!</div>';
-        setTimeout(() => { card.style.display = 'none'; }, 2500);
+        setTimeout(() => { card.style.display = 'none'; }, 2200);
       }
-    } else if (permission === 'denied' && card) {
-      card.style.display = 'none';
+      return true;
+    } else if (permission === 'denied') {
+      if (card) card.style.display = 'none';
+      syncPushToggleUI(false, 'ફોન સેટિંગ્સમાંથી બ્લોક કરેલ છે');
     }
   } catch (err) {
     console.warn('Push enable error:', err);
+  }
+  return false;
+};
+
+window.toggleStudentPushSetting = async function(enable) {
+  const label = document.getElementById('studentPushStatusText');
+  const toggle = document.getElementById('studentPushToggle');
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    if (toggle) toggle.checked = false;
+    return;
+  }
+
+  if (!enable) {
+    setPushOptOut(true);
+    if (label) label.textContent = 'બંધ થઈ રહ્યું છે...';
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) {
+        await fetch('/public/student/push_subscribe.php', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'unsubscribe', subscription: sub.toJSON() }),
+        });
+        await sub.unsubscribe();
+      }
+    } catch (e) {}
+    syncPushToggleUI(false, 'બંધ છે (OFF)');
+  } else {
+    setPushOptOut(false);
+    if (label) label.textContent = 'ચાલુ થઈ રહ્યું છે...';
+    const ok = await window.enableStudentPushNotifications();
+    if (!ok && toggle && Notification.permission !== 'granted') {
+      toggle.checked = false;
+    }
   }
 };

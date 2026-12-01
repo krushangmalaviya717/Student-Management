@@ -1,4 +1,4 @@
-<?php
+﻿<?php
 /**
  * CoursePlanService
  * Centralized business logic for:
@@ -82,22 +82,104 @@ class CoursePlanService
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS alumni_practice_bookings (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    student_id INT UNSIGNED NOT NULL,
+                    student_id INT UNSIGNED DEFAULT NULL,
+                    student_name VARCHAR(150) DEFAULT NULL,
+                    student_mobile VARCHAR(20) DEFAULT NULL,
+                    is_manual_alumni TINYINT(1) NOT NULL DEFAULT 0,
                     batch_id INT UNSIGNED NOT NULL,
                     days_count INT UNSIGNED NOT NULL,
                     rate_per_day DECIMAL(10,2) NOT NULL,
                     total_amount DECIMAL(10,2) NOT NULL,
-                    start_date DATE NOT NULL,
-                    end_date DATE NOT NULL,
+                    status ENUM('waiting','joined','completed','cancelled') NOT NULL DEFAULT 'waiting',
+                    start_date DATE DEFAULT NULL,
+                    end_date DATE DEFAULT NULL,
+                    payment_status ENUM('pending','paid') NOT NULL DEFAULT 'pending',
+                    payment_method ENUM('cash','upi','bank_transfer','card','other') DEFAULT NULL,
+                    payment_reference VARCHAR(100) DEFAULT NULL,
+                    receipt_no VARCHAR(30) DEFAULT NULL,
+                    paid_at DATETIME DEFAULT NULL,
                     payment_id INT UNSIGNED DEFAULT NULL,
                     notes VARCHAR(255) DEFAULT NULL,
                     created_by INT UNSIGNED DEFAULT NULL,
+                    joined_by INT UNSIGNED DEFAULT NULL,
+                    joined_at DATETIME DEFAULT NULL,
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE SET NULL,
                     FOREIGN KEY (batch_id) REFERENCES batches(id),
-                    INDEX idx_apb_student (student_id)
+                    INDEX idx_apb_student (student_id),
+                    INDEX idx_apb_batch_status (batch_id, status)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             ");
+
+            // Idempotent migration for existing alumni_practice_bookings table
+            $apbCols = $pdo->query("SHOW COLUMNS FROM alumni_practice_bookings")->fetchAll(PDO::FETCH_ASSOC);
+            $apbColNames = array_column($apbCols, 'Field');
+            $apbAlter = [];
+            foreach ($apbCols as $col) {
+                if ($col['Field'] === 'student_id' && strtoupper((string)$col['Null']) === 'NO') {
+                    $apbAlter[] = "MODIFY COLUMN student_id INT UNSIGNED DEFAULT NULL";
+                }
+                if ($col['Field'] === 'start_date' && strtoupper((string)$col['Null']) === 'NO') {
+                    $apbAlter[] = "MODIFY COLUMN start_date DATE DEFAULT NULL";
+                }
+                if ($col['Field'] === 'end_date' && strtoupper((string)$col['Null']) === 'NO') {
+                    $apbAlter[] = "MODIFY COLUMN end_date DATE DEFAULT NULL";
+                }
+            }
+            if (!in_array('student_name', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN student_name VARCHAR(150) DEFAULT NULL AFTER student_id";
+            }
+            if (!in_array('student_mobile', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN student_mobile VARCHAR(20) DEFAULT NULL AFTER student_name";
+            }
+            if (!in_array('is_manual_alumni', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN is_manual_alumni TINYINT(1) NOT NULL DEFAULT 0 AFTER student_mobile";
+            }
+            $addedStatus = false;
+            if (!in_array('status', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN status ENUM('waiting','joined','completed','cancelled') NOT NULL DEFAULT 'waiting' AFTER total_amount";
+                $addedStatus = true;
+            }
+            if (!in_array('payment_status', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN payment_status ENUM('pending','paid') NOT NULL DEFAULT 'pending' AFTER end_date";
+            }
+            if (!in_array('payment_method', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN payment_method ENUM('cash','upi','bank_transfer','card','other') DEFAULT NULL AFTER payment_status";
+            }
+            if (!in_array('payment_reference', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN payment_reference VARCHAR(100) DEFAULT NULL AFTER payment_method";
+            }
+            if (!in_array('receipt_no', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN receipt_no VARCHAR(30) DEFAULT NULL AFTER payment_reference";
+            }
+            if (!in_array('paid_at', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN paid_at DATETIME DEFAULT NULL AFTER receipt_no";
+            }
+            if (!in_array('joined_by', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN joined_by INT UNSIGNED DEFAULT NULL AFTER created_by";
+            }
+            if (!in_array('joined_at', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN joined_at DATETIME DEFAULT NULL AFTER joined_by";
+            }
+            if (!in_array('updated_at', $apbColNames, true)) {
+                $apbAlter[] = "ADD COLUMN updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at";
+            }
+            if ($apbAlter) {
+                $pdo->exec("ALTER TABLE alumni_practice_bookings " . implode(', ', $apbAlter));
+            }
+            if ($addedStatus) {
+                // Backfill pre-existing direct bookings as joined/completed & paid
+                $pdo->exec("
+                    UPDATE alumni_practice_bookings apb
+                    LEFT JOIN students s ON s.id = apb.student_id
+                    SET apb.status = IF(apb.end_date IS NOT NULL AND apb.end_date < CURDATE(), 'completed', IF(apb.start_date IS NOT NULL, 'joined', 'waiting')),
+                        apb.payment_status = IF(apb.payment_id IS NOT NULL, 'paid', 'pending'),
+                        apb.student_name = COALESCE(apb.student_name, s.name),
+                        apb.student_mobile = COALESCE(apb.student_mobile, s.student_mobile)
+                    WHERE apb.start_date IS NOT NULL
+                ");
+            }
 
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS student_batch_mode_logs (
@@ -235,13 +317,13 @@ class CoursePlanService
 
         if ($days <= 5) {
             $rate = $cfg['rate_tier1'];
-            $tierLabel = "Up to 5 Days (₹" . number_format($rate, 0) . "/day)";
+            $tierLabel = "Up to 5 Days (â‚¹" . number_format($rate, 0) . "/day)";
         } elseif ($days <= 10) {
             $rate = $cfg['rate_tier2'];
-            $tierLabel = "6–10 Days (₹" . number_format($rate, 0) . "/day)";
+            $tierLabel = "6â€“10 Days (â‚¹" . number_format($rate, 0) . "/day)";
         } else {
             $rate = $cfg['rate_tier3'];
-            $tierLabel = "11+ Days (₹" . number_format($rate, 0) . "/day)";
+            $tierLabel = "11+ Days (â‚¹" . number_format($rate, 0) . "/day)";
         }
 
         return [
@@ -282,7 +364,7 @@ class CoursePlanService
         try {
             // Record payment as 'other' with clear note
             $receiptNo = generate_receipt_no();
-            $payNote = "Alumni Practice ({$daysCount} days @ ₹{$quote['rate_per_day']}/day)" . ($notes ? " - {$notes}" : '');
+            $payNote = "Alumni Practice ({$daysCount} days @ â‚¹{$quote['rate_per_day']}/day)" . ($notes ? " - {$notes}" : '');
             $pStmt = $pdo->prepare("
                 INSERT INTO payments (student_id, stage, amount, method, reference_no, receipt_no, status, collected_by, payment_date, notes)
                 VALUES (?, 'other', ?, ?, ?, ?, 'success', ?, NOW(), ?)
@@ -300,19 +382,27 @@ class CoursePlanService
 
             $bStmt = $pdo->prepare("
                 INSERT INTO alumni_practice_bookings
-                    (student_id, batch_id, days_count, rate_per_day, total_amount, start_date, end_date, payment_id, notes, created_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (student_id, student_name, student_mobile, is_manual_alumni, batch_id, days_count, rate_per_day, total_amount,
+                     status, start_date, end_date, payment_status, payment_method, payment_reference, receipt_no, paid_at,
+                     payment_id, notes, created_by, joined_by, joined_at)
+                VALUES (?, ?, ?, 0, ?, ?, ?, ?, 'joined', ?, ?, 'paid', ?, ?, ?, NOW(), ?, ?, ?, ?, NOW())
             ");
             $bStmt->execute([
                 $studentId,
+                $student['name'],
+                $student['student_mobile'],
                 $batchId,
                 $daysCount,
                 $quote['rate_per_day'],
                 $quote['total_amount'],
                 $startDate,
                 $endDate,
+                $method,
+                $referenceNo ?: null,
+                $receiptNo,
                 $paymentId,
                 $notes ?: null,
+                $actorId,
                 $actorId,
             ]);
             $bookingId = (int)$pdo->lastInsertId();
@@ -332,6 +422,407 @@ class CoursePlanService
             $pdo->rollBack();
             throw $e;
         }
+    }
+
+    /**
+     * Get live seat availability across all active batches for offering to alumni students.
+     */
+    public static function getBatchAvailabilityForAlumni(): array
+    {
+        self::ensureSchema();
+        $pdo = db();
+        $batches = $pdo->query("SELECT id, name, start_time, end_time, capacity FROM batches WHERE is_active = 1 ORDER BY start_time")->fetchAll();
+        $today = date('Y-m-d');
+
+        // Active regular students per batch
+        $regRows = $pdo->query("
+            SELECT batch_id, COUNT(*) AS cnt FROM (
+                SELECT joined_batch_id AS batch_id FROM students WHERE status IN ('active','extended') AND joined_batch_id IS NOT NULL
+                UNION ALL
+                SELECT secondary_batch_id AS batch_id FROM students WHERE status IN ('active','extended') AND is_double_batch = 1 AND secondary_batch_id IS NOT NULL
+            ) t GROUP BY batch_id
+        ")->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        // Active joined alumni per batch
+        $aluActStmt = $pdo->prepare("
+            SELECT batch_id, COUNT(*) AS cnt
+            FROM alumni_practice_bookings
+            WHERE status = 'joined' AND (end_date IS NULL OR end_date >= ?)
+            GROUP BY batch_id
+        ");
+        $aluActStmt->execute([$today]);
+        $aluActRows = $aluActStmt->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        // Waiting alumni per batch
+        $aluWaitRows = $pdo->query("
+            SELECT batch_id, COUNT(*) AS cnt
+            FROM alumni_practice_bookings
+            WHERE status = 'waiting'
+            GROUP BY batch_id
+        ")->fetchAll(PDO::FETCH_KEY_PAIR);
+
+        foreach ($batches as &$b) {
+            $bid = (int)$b['id'];
+            $cap = (int)$b['capacity'];
+            $reg = (int)($regRows[$bid] ?? 0);
+            $aluAct = (int)($aluActRows[$bid] ?? 0);
+            $b['active_regular'] = $reg;
+            $b['active_alumni'] = $aluAct;
+            $b['occupied_seats'] = $reg + $aluAct;
+            $b['available_seats'] = max(0, $cap - $reg - $aluAct);
+            $b['alumni_waiting_count'] = (int)($aluWaitRows[$bid] ?? 0);
+        }
+        unset($b);
+        return $batches;
+    }
+
+    /**
+     * Add an old/completed student (either linked from DB or manually entered) into the
+     * separate Alumni Practice Waiting List for their selected batch.
+     * Note: Does NOT strictly validate against students table because historical (>1 month)
+     * student records may not exist in the DB.
+     */
+    public static function createAlumniWaitingBooking(array $data, int $actorId): int
+    {
+        self::ensureSchema();
+        $pdo = db();
+
+        $studentId = !empty($data['student_id']) ? (int)$data['student_id'] : null;
+        $isManual = $studentId ? 0 : 1;
+        $studentName = trim((string)($data['student_name'] ?? ''));
+        $studentMobile = trim((string)($data['student_mobile'] ?? ''));
+        $batchId = (int)($data['batch_id'] ?? 0);
+        $daysCount = (int)($data['days_count'] ?? 0);
+        $notes = trim((string)($data['notes'] ?? '')) ?: null;
+
+        if ($studentId) {
+            $student = get_student($studentId);
+            if (!$student) {
+                throw new RuntimeException('Selected student record not found.');
+            }
+            if ($studentName === '') {
+                $studentName = (string)$student['name'];
+            }
+            if ($studentMobile === '') {
+                $studentMobile = (string)$student['student_mobile'];
+            }
+        } else {
+            if ($studentName === '') {
+                throw new RuntimeException('Student Name is required.');
+            }
+            if ($studentMobile === '') {
+                throw new RuntimeException('Student Mobile Number is required.');
+            }
+        }
+
+        if ($batchId <= 0) {
+            throw new RuntimeException('Please select a batch.');
+        }
+
+        $quote = self::calculateAlumniPracticeQuote($daysCount);
+
+        $stmt = $pdo->prepare("
+            INSERT INTO alumni_practice_bookings
+                (student_id, student_name, student_mobile, is_manual_alumni, batch_id, days_count,
+                 rate_per_day, total_amount, status, payment_status, notes, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'waiting', 'pending', ?, ?)
+        ");
+        $stmt->execute([
+            $studentId,
+            $studentName,
+            $studentMobile,
+            $isManual,
+            $batchId,
+            $daysCount,
+            $quote['rate_per_day'],
+            $quote['total_amount'],
+            $notes,
+            $actorId,
+        ]);
+        $bookingId = (int)$pdo->lastInsertId();
+
+        log_audit('alumni_practice', $bookingId, 'create_waiting', null, [
+            'student_id' => $studentId,
+            'student_name' => $studentName,
+            'is_manual' => $isManual,
+            'batch_id' => $batchId,
+            'days' => $daysCount,
+            'total_amount' => $quote['total_amount'],
+        ]);
+
+        return $bookingId;
+    }
+
+    /**
+     * Edit an alumni practice booking (name, mobile, batch, days, start_date, status, notes).
+     */
+    public static function updateAlumniBooking(int $bookingId, array $data, int $actorId): void
+    {
+        self::ensureSchema();
+        $pdo = db();
+        $stmt = $pdo->prepare("SELECT * FROM alumni_practice_bookings WHERE id = ?");
+        $stmt->execute([$bookingId]);
+        $existing = $stmt->fetch();
+        if (!$existing) {
+            throw new RuntimeException('Alumni practice booking not found.');
+        }
+
+        $studentName = trim((string)($data['student_name'] ?? $existing['student_name'] ?? ''));
+        $studentMobile = trim((string)($data['student_mobile'] ?? $existing['student_mobile'] ?? ''));
+        $batchId = (int)($data['batch_id'] ?? $existing['batch_id']);
+        $daysCount = (int)($data['days_count'] ?? $existing['days_count']);
+        $notes = trim((string)($data['notes'] ?? '')) ?: null;
+        $status = (string)($data['status'] ?? $existing['status']);
+        if (!in_array($status, ['waiting', 'joined', 'completed', 'cancelled'], true)) {
+            $status = $existing['status'];
+        }
+
+        if ($studentName === '' || $studentMobile === '') {
+            throw new RuntimeException('Student name and mobile number are required.');
+        }
+        if ($batchId <= 0) {
+            throw new RuntimeException('Please select a valid batch.');
+        }
+
+        $quote = self::calculateAlumniPracticeQuote($daysCount);
+        $startDate = !empty($data['start_date']) ? trim((string)$data['start_date']) : $existing['start_date'];
+        $endDate = $existing['end_date'];
+
+        if ($status === 'waiting' || $status === 'cancelled') {
+            if (empty($data['start_date'])) {
+                $startDate = null;
+                $endDate = null;
+            }
+        } elseif ($startDate) {
+            $endDate = self::addWorkingDays($startDate, $daysCount);
+        }
+
+        $upd = $pdo->prepare("
+            UPDATE alumni_practice_bookings
+            SET student_name = ?, student_mobile = ?, batch_id = ?, days_count = ?,
+                rate_per_day = ?, total_amount = ?, status = ?, start_date = ?, end_date = ?, notes = ?
+            WHERE id = ?
+        ");
+        $upd->execute([
+            $studentName,
+            $studentMobile,
+            $batchId,
+            $daysCount,
+            $quote['rate_per_day'],
+            $quote['total_amount'],
+            $status,
+            $startDate,
+            $endDate,
+            $notes,
+            $bookingId,
+        ]);
+
+        log_audit('alumni_practice', $bookingId, 'update', $existing, [
+            'student_name' => $studentName,
+            'batch_id' => $batchId,
+            'days_count' => $daysCount,
+            'status' => $status,
+            'start_date' => $startDate,
+        ]);
+    }
+
+    /**
+     * Give joining to a waiting alumni student on a chosen joining date (and optional batch change).
+     * Optionally collects payment at the same time.
+     */
+    public static function giveAlumniJoining(
+        int $bookingId,
+        string $startDate,
+        ?int $batchId,
+        bool $collectPayment,
+        string $method,
+        ?string $referenceNo,
+        ?string $notes,
+        int $actorId
+    ): void {
+        self::ensureSchema();
+        $pdo = db();
+        $stmt = $pdo->prepare("SELECT * FROM alumni_practice_bookings WHERE id = ?");
+        $stmt->execute([$bookingId]);
+        $booking = $stmt->fetch();
+        if (!$booking) {
+            throw new RuntimeException('Alumni practice booking not found.');
+        }
+        if ($startDate === '') {
+            throw new RuntimeException('Please select a joining date.');
+        }
+
+        $targetBatchId = ($batchId && $batchId > 0) ? $batchId : (int)$booking['batch_id'];
+        $daysCount = (int)$booking['days_count'];
+        $endDate = self::addWorkingDays($startDate, $daysCount);
+
+        $pdo->beginTransaction();
+        try {
+            $paymentId = $booking['payment_id'] ? (int)$booking['payment_id'] : null;
+            $paymentStatus = $booking['payment_status'] ?? 'pending';
+            $receiptNo = $booking['receipt_no'] ?? null;
+            $payMethod = $booking['payment_method'] ?? null;
+            $payRef = $booking['payment_reference'] ?? null;
+            $paidAt = $booking['paid_at'] ?? null;
+
+            if ($collectPayment && $paymentStatus !== 'paid') {
+                $payMethod = in_array($method, ['cash', 'upi', 'bank_transfer', 'card', 'other'], true) ? $method : 'cash';
+                $payRef = $referenceNo ?: null;
+                $paidAt = date('Y-m-d H:i:s');
+                $paymentStatus = 'paid';
+
+                if (!empty($booking['student_id'])) {
+                    $receiptNo = generate_receipt_no();
+                    $payNote = "Alumni Practice ({$daysCount} days @ â‚¹{$booking['rate_per_day']}/day)" . ($notes ? " - {$notes}" : '');
+                    $pStmt = $pdo->prepare("
+                        INSERT INTO payments (student_id, stage, amount, method, reference_no, receipt_no, status, collected_by, payment_date, notes)
+                        VALUES (?, 'other', ?, ?, ?, ?, 'success', ?, NOW(), ?)
+                    ");
+                    $pStmt->execute([
+                        (int)$booking['student_id'],
+                        (float)$booking['total_amount'],
+                        $payMethod,
+                        $payRef,
+                        $receiptNo,
+                        $actorId,
+                        $payNote,
+                    ]);
+                    $paymentId = (int)$pdo->lastInsertId();
+                } else {
+                    $receiptNo = 'AP-' . date('Ymd') . '-' . str_pad((string)$bookingId, 4, '0', STR_PAD_LEFT);
+                }
+            }
+
+            $finalNotes = $notes !== null && $notes !== '' ? $notes : $booking['notes'];
+
+            $upd = $pdo->prepare("
+                UPDATE alumni_practice_bookings
+                SET batch_id = ?, status = 'joined', start_date = ?, end_date = ?,
+                    payment_status = ?, payment_method = ?, payment_reference = ?,
+                    receipt_no = ?, paid_at = ?, payment_id = ?, notes = ?,
+                    joined_by = ?, joined_at = NOW()
+                WHERE id = ?
+            ");
+            $upd->execute([
+                $targetBatchId,
+                $startDate,
+                $endDate,
+                $paymentStatus,
+                $payMethod,
+                $payRef,
+                $receiptNo,
+                $paidAt,
+                $paymentId,
+                $finalNotes,
+                $actorId,
+                $bookingId,
+            ]);
+
+            log_audit('alumni_practice', $bookingId, 'give_joining', null, [
+                'batch_id' => $targetBatchId,
+                'start_date' => $startDate,
+                'end_date' => $endDate,
+                'payment_status' => $paymentStatus,
+                'receipt_no' => $receiptNo,
+            ]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /**
+     * Collect payment for an alumni practice booking that is still pending payment.
+     */
+    public static function collectAlumniPayment(int $bookingId, string $method, ?string $referenceNo, int $actorId): void
+    {
+        self::ensureSchema();
+        $pdo = db();
+        $stmt = $pdo->prepare("SELECT * FROM alumni_practice_bookings WHERE id = ?");
+        $stmt->execute([$bookingId]);
+        $booking = $stmt->fetch();
+        if (!$booking) {
+            throw new RuntimeException('Alumni practice booking not found.');
+        }
+        if (($booking['payment_status'] ?? '') === 'paid') {
+            throw new RuntimeException('Payment is already collected for this booking.');
+        }
+
+        $payMethod = in_array($method, ['cash', 'upi', 'bank_transfer', 'card', 'other'], true) ? $method : 'cash';
+        $payRef = $referenceNo ?: null;
+
+        $pdo->beginTransaction();
+        try {
+            $paymentId = null;
+            if (!empty($booking['student_id'])) {
+                $receiptNo = generate_receipt_no();
+                $payNote = "Alumni Practice ({$booking['days_count']} days @ â‚¹{$booking['rate_per_day']}/day)";
+                $pStmt = $pdo->prepare("
+                    INSERT INTO payments (student_id, stage, amount, method, reference_no, receipt_no, status, collected_by, payment_date, notes)
+                    VALUES (?, 'other', ?, ?, ?, ?, 'success', ?, NOW(), ?)
+                ");
+                $pStmt->execute([
+                    (int)$booking['student_id'],
+                    (float)$booking['total_amount'],
+                    $payMethod,
+                    $payRef,
+                    $receiptNo,
+                    $actorId,
+                    $payNote,
+                ]);
+                $paymentId = (int)$pdo->lastInsertId();
+            } else {
+                $receiptNo = 'AP-' . date('Ymd') . '-' . str_pad((string)$bookingId, 4, '0', STR_PAD_LEFT);
+            }
+
+            $pdo->prepare("
+                UPDATE alumni_practice_bookings
+                SET payment_status = 'paid', payment_method = ?, payment_reference = ?,
+                    receipt_no = ?, paid_at = NOW(), payment_id = COALESCE(?, payment_id)
+                WHERE id = ?
+            ")->execute([$payMethod, $payRef, $receiptNo, $paymentId, $bookingId]);
+
+            log_audit('alumni_practice', $bookingId, 'collect_payment', null, [
+                'method' => $payMethod,
+                'amount' => $booking['total_amount'],
+                'receipt_no' => $receiptNo,
+            ]);
+
+            $pdo->commit();
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /**
+     * Mark a joined alumni practice booking as completed.
+     */
+    public static function markAlumniCompleted(int $bookingId, int $actorId): void
+    {
+        self::ensureSchema();
+        $pdo = db();
+        $pdo->prepare("UPDATE alumni_practice_bookings SET status = 'completed' WHERE id = ?")->execute([$bookingId]);
+        log_audit('alumni_practice', $bookingId, 'mark_completed', null, ['actor_id' => $actorId]);
+    }
+
+    /**
+     * Delete an alumni practice booking.
+     */
+    public static function deleteAlumniBooking(int $bookingId, int $actorId): void
+    {
+        self::ensureSchema();
+        $pdo = db();
+        $stmt = $pdo->prepare("SELECT * FROM alumni_practice_bookings WHERE id = ?");
+        $stmt->execute([$bookingId]);
+        $existing = $stmt->fetch();
+        if (!$existing) {
+            throw new RuntimeException('Alumni practice booking not found.');
+        }
+        $pdo->prepare("DELETE FROM alumni_practice_bookings WHERE id = ?")->execute([$bookingId]);
+        log_audit('alumni_practice', $bookingId, 'delete', $existing, ['actor_id' => $actorId]);
     }
 
     /**
@@ -792,4 +1283,5 @@ class CoursePlanService
             throw $e;
         }
     }
+
 }

@@ -51,6 +51,43 @@ function confirm_form_payment(int $studentId, int $userId): void
         foreach ($batchIds as $batchId) {
             recalculate_expected_joining_dates($batchId);
         }
+
+        // Send Admission Confirmation WhatsApp to Student (in waiting list, start/end dates not yet fixed)
+        try {
+            require_once __DIR__ . '/services/WhatsAppService.php';
+            require_once __DIR__ . '/services/PaymentService.php';
+
+            $stMobile = trim((string)($student['student_mobile'] ?? ''));
+            if ($stMobile !== '') {
+                $prefBatchLabel = 'Any Available Batch';
+                if (!empty($student['preferred_batch_id'])) {
+                    $bStmt = $pdo->prepare("SELECT name, time_slot FROM batches WHERE id = ?");
+                    $bStmt->execute([(int)$student['preferred_batch_id']]);
+                    $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
+                    if ($bRow) {
+                        $prefBatchLabel = trim((string)$bRow['name']) . (!empty($bRow['time_slot']) ? ' (' . $bRow['time_slot'] . ')' : '');
+                    }
+                }
+
+                $ledger = PaymentService::getStudentFeeLedger($studentId);
+                $totalFee = (float)($ledger['total_payable'] ?? ($ledger['total_fee'] ?? 0));
+                $totalPaid = (float)($ledger['total_paid'] ?? 0);
+                $totalDue = max(0, (float)($ledger['total_due'] ?? 0));
+
+                WhatsAppService::sendStudentAdmissionConfirmation($stMobile, [
+                    'student_name' => trim((string)($student['name'] ?? 'Student')),
+                    'registration_no' => $regNo,
+                    'batch_name' => $prefBatchLabel,
+                    'admission_status' => 'Confirmed (Waiting List - Joining date will be notified)',
+                    'total_fee' => $totalFee,
+                    'paid_fee' => $totalPaid,
+                    'pending_fee' => $totalDue,
+                    'app_url' => 'https://devangistudent.com/public/student/login.php',
+                ]);
+            }
+        } catch (Throwable $notifyErr) {
+            // Keep form confirmation non-blocking
+        }
     } catch (Throwable $e) {
         $pdo->rollBack();
         throw $e;

@@ -849,4 +849,127 @@ class WhatsAppService
 
         return true;
     }
+
+    /**
+     * Sanitize a Meta template parameter string (no newlines, tabs, or >4 consecutive spaces).
+     */
+    private static function sanitizeTemplateText(string $val, string $fallback = 'N/A'): string
+    {
+        $clean = preg_replace('/[\r\n\t]+/', ' ', $val);
+        $clean = preg_replace('/\s{2,}/', ' ', (string)$clean);
+        $clean = trim((string)$clean);
+        return $clean !== '' ? mb_substr($clean, 0, 500) : $fallback;
+    }
+
+    /**
+     * Format currency cleanly as ₹2,500/- (or ₹2,500.50/- if decimals exist).
+     */
+    public static function formatRupeesClean(float $amount): string
+    {
+        $rounded = round($amount, 2);
+        $num = (fmod($rounded, 1.0) == 0.0)
+            ? number_format($rounded, 0)
+            : rtrim(rtrim(number_format($rounded, 2), '0'), '.');
+        return '₹' . $num . '/-';
+    }
+
+    /**
+     * Send Fee Payment Confirmation to the Student via WhatsApp Utility Template (`student_fee_receipt`).
+     */
+    public static function sendStudentFeeConfirmation(string $toPhone, array $details): array
+    {
+        $config = self::getConfig();
+        if (empty($config['enabled']) || trim($toPhone) === '') {
+            return ['success' => false, 'error' => 'WhatsApp disabled or empty student mobile.'];
+        }
+
+        $templateName = trim((string)env('WA_STUDENT_FEE_TEMPLATE', 'student_fee_receipt')) ?: 'student_fee_receipt';
+        $lang = trim((string)env('WA_STUDENT_FEE_TEMPLATE_LANG', $config['template_lang'] ?? 'en')) ?: 'en';
+
+        $studentName = self::sanitizeTemplateText((string)($details['student_name'] ?? 'Student'));
+        $amountStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['amount'] ?? 0)));
+        $receiptNo = self::sanitizeTemplateText((string)($details['receipt_no'] ?? '-'));
+        $batchName = self::sanitizeTemplateText((string)($details['batch_name'] ?? 'Regular Batch'));
+        $stageMode = self::sanitizeTemplateText((string)($details['stage_mode'] ?? 'Course Fee'));
+        $totalFeeStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['total_fee'] ?? 0)));
+        $totalPaidStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['total_paid'] ?? 0)));
+        $balanceStr = self::sanitizeTemplateText((string)($details['remaining_balance'] ?? '₹0/-'));
+        $receivedTime = self::sanitizeTemplateText((string)($details['received_and_time'] ?? date('d-M-Y, h:i A')));
+        $appUrl = self::sanitizeTemplateText((string)($details['app_url'] ?? 'https://devangistudent.com/public/student/fees.php'));
+
+        $payload = [
+            'type' => 'template',
+            'template' => [
+                'name' => $templateName,
+                'language' => ['code' => $lang],
+                'components' => [
+                    [
+                        'type' => 'body',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $studentName],
+                            ['type' => 'text', 'text' => $amountStr],
+                            ['type' => 'text', 'text' => $receiptNo],
+                            ['type' => 'text', 'text' => $batchName],
+                            ['type' => 'text', 'text' => $stageMode],
+                            ['type' => 'text', 'text' => $totalFeeStr],
+                            ['type' => 'text', 'text' => $totalPaidStr],
+                            ['type' => 'text', 'text' => $balanceStr],
+                            ['type' => 'text', 'text' => $receivedTime],
+                            ['type' => 'text', 'text' => $appUrl],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        return self::sendMetaMessage($toPhone, $payload, $config);
+    }
+
+    /**
+     * Send Admission / Joining Confirmation to the Student via WhatsApp Utility Template (`student_admission_confirm`).
+     */
+    public static function sendStudentAdmissionConfirmation(string $toPhone, array $details): array
+    {
+        $config = self::getConfig();
+        if (empty($config['enabled']) || trim($toPhone) === '') {
+            return ['success' => false, 'error' => 'WhatsApp disabled or empty student mobile.'];
+        }
+
+        $templateName = trim((string)env('WA_STUDENT_ADMISSION_TEMPLATE', 'student_admission_confirm')) ?: 'student_admission_confirm';
+        $lang = trim((string)env('WA_STUDENT_ADMISSION_TEMPLATE_LANG', $config['template_lang'] ?? 'en')) ?: 'en';
+
+        $studentName = self::sanitizeTemplateText((string)($details['student_name'] ?? 'Student'));
+        $regNo = self::sanitizeTemplateText((string)($details['registration_no'] ?? '-'));
+        $batchName = self::sanitizeTemplateText((string)($details['batch_name'] ?? 'Any Available Batch'));
+        $admStatus = self::sanitizeTemplateText((string)($details['admission_status'] ?? 'Confirmed (Waiting List)'));
+        $totalFeeStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['total_fee'] ?? 0)));
+        $paidFeeStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['paid_fee'] ?? 0)));
+        $pendingFeeStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['pending_fee'] ?? 0)));
+        $appUrl = self::sanitizeTemplateText((string)($details['app_url'] ?? 'https://devangistudent.com/public/student/login.php'));
+
+        $payload = [
+            'type' => 'template',
+            'template' => [
+                'name' => $templateName,
+                'language' => ['code' => $lang],
+                'components' => [
+                    [
+                        'type' => 'body',
+                        'parameters' => [
+                            ['type' => 'text', 'text' => $studentName],
+                            ['type' => 'text', 'text' => $regNo],
+                            ['type' => 'text', 'text' => $batchName],
+                            ['type' => 'text', 'text' => $admStatus],
+                            ['type' => 'text', 'text' => $totalFeeStr],
+                            ['type' => 'text', 'text' => $paidFeeStr],
+                            ['type' => 'text', 'text' => $pendingFeeStr],
+                            ['type' => 'text', 'text' => $appUrl],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        return self::sendMetaMessage($toPhone, $payload, $config);
+    }
 }

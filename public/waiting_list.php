@@ -3,8 +3,10 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/course_engine.php';
 require_once __DIR__ . '/../includes/queue_engine.php';
+require_once __DIR__ . '/../includes/services/CoursePlanService.php';
 require_permission('students.waiting_list');
 
+CoursePlanService::ensureSchema();
 $pdo = db();
 $batches = $pdo->query("SELECT * FROM batches WHERE is_active = 1 ORDER BY start_time")->fetchAll();
 $activeBatchId = (int)($_GET['batch'] ?? ($batches[0]['id'] ?? 0));
@@ -16,6 +18,18 @@ $capacity = get_batch_capacity($activeBatchId);
 $activeCount = count_active_students_in_batch($activeBatchId);
 $available = max(0, $capacity - $activeCount);
 $next = get_next_eligible_student($activeBatchId);
+
+$alumniWaitStmt = $pdo->prepare("
+    SELECT apb.*, COALESCE(apb.student_name, s.name) AS display_name,
+           COALESCE(apb.student_mobile, s.student_mobile) AS display_mobile,
+           s.registration_no
+    FROM alumni_practice_bookings apb
+    LEFT JOIN students s ON s.id = apb.student_id
+    WHERE apb.batch_id = ? AND apb.status = 'waiting'
+    ORDER BY apb.created_at ASC
+");
+$alumniWaitStmt->execute([$activeBatchId]);
+$alumniWaiting = $alumniWaitStmt->fetchAll();
 
 $stmtActive = $pdo->prepare(
     "SELECT id, name, student_mobile, final_expiry_date
@@ -260,6 +274,68 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <?php if (!$queue): ?>
                 <tr>
                     <td colspan="8" class="muted" style="text-align: center; padding: 32px 20px;">No candidates currently waiting in this batch queue.</td>
+                </tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Separate Alumni Practice Waiting List (Old Students - Extra Days) -->
+<div class="card" style="margin-top: 20px; border-left: 3px solid var(--primary, #4f46e5);">
+    <div class="card-header-bar">
+        <div>
+            <h2>Alumni Practice Waiting <span class="badge badge-purple" style="margin-left: 6px;"><?= count($alumniWaiting) ?></span></h2>
+            <small class="muted">Separate waiting list for old/completed students requesting extra practice days in this batch.</small>
+        </div>
+        <div class="action-group">
+            <a href="<?= url('public/alumni_practice.php?batch=' . $activeBatchId . '&status=waiting') ?>" class="btn btn-sm">Manage &amp; Give Joining</a>
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Old Student Name</th>
+                    <th>Mobile</th>
+                    <th>Days &amp; Fee</th>
+                    <th>Added On</th>
+                    <th>Notes</th>
+                    <th class="text-right">Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($alumniWaiting as $ai => $aw): ?>
+                <tr>
+                    <td><strong>#<?= $ai + 1 ?></strong></td>
+                    <td>
+                        <strong><?= e($aw['display_name']) ?></strong>
+                        <?php if (!empty($aw['is_manual_alumni'])): ?>
+                            <span class="badge badge-purple" style="font-size: 10px; margin-left: 4px;">Manual</span>
+                        <?php elseif (!empty($aw['registration_no'])): ?>
+                            <code style="font-size: 11px; margin-left: 4px;"><?= e($aw['registration_no']) ?></code>
+                        <?php endif; ?>
+                    </td>
+                    <td>
+                        <a href="tel:<?= e($aw['display_mobile']) ?>" class="tel-link">
+                            <span><?= e($aw['display_mobile']) ?></span>
+                        </a>
+                    </td>
+                    <td>
+                        <strong><?= (int)$aw['days_count'] ?> Days</strong>
+                        <span class="muted" style="font-size: 12px;">(₹<?= number_format((float)$aw['total_amount'], 0) ?>)</span>
+                    </td>
+                    <td style="white-space: nowrap;"><?= format_date($aw['created_at']) ?></td>
+                    <td class="muted"><?= e($aw['notes'] ?: '-') ?></td>
+                    <td class="text-right">
+                        <a href="<?= url('public/alumni_practice.php?batch=' . $activeBatchId . '&status=waiting') ?>" class="btn btn-sm btn-success">Give Joining</a>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (!$alumniWaiting): ?>
+                <tr>
+                    <td colspan="7" class="muted" style="text-align: center; padding: 20px;">No old students waiting for extra practice days in this batch.</td>
                 </tr>
                 <?php endif; ?>
             </tbody>

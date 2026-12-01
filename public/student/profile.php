@@ -381,4 +381,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
     </form>
 </div>
 
+<!-- 6. Notification Settings Card -->
+<div class="card-app">
+    <div class="card-title">
+        <span><i class="bi bi-bell-fill me-2 text-primary"></i> નોટિફિકેશન સેટિંગ્સ</span>
+    </div>
+    <div class="d-flex align-items-center justify-content-between gap-3">
+        <div>
+            <div class="fw-bold text-dark" style="font-size: 0.92rem;">મોબાઇલ નોટિફિકેશન</div>
+            <div id="studentPushStatusText" class="text-muted" style="font-size: 0.78rem;">ચેક થઈ રહ્યું છે...</div>
+        </div>
+        <div class="form-check form-switch m-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="studentPushToggle" style="width: 3em; height: 1.55em; cursor: pointer;" onchange="toggleStudentPushSetting(this.checked);">
+        </div>
+    </div>
+</div>
+
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

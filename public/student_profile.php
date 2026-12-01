@@ -1550,7 +1550,13 @@ function calculateResumePreview() {
                         <td><strong><?= (int)$ab['days_count'] ?> Days</strong></td>
                         <td>₹<?= number_format((float)$ab['rate_per_day'], 2) ?></td>
                         <td style="font-weight: 700; color: var(--success);">₹<?= number_format((float)$ab['total_amount'], 2) ?></td>
-                        <td style="font-variant-numeric: tabular-nums;"><?= format_date($ab['start_date']) ?> &rarr; <?= format_date($ab['end_date']) ?></td>
+                        <td style="font-variant-numeric: tabular-nums;">
+                            <?php if (($ab['status'] ?? '') === 'waiting' || empty($ab['start_date'])): ?>
+                                <span class="badge badge-amber">Waiting</span>
+                            <?php else: ?>
+                                <?= format_date($ab['start_date']) ?> &rarr; <?= format_date($ab['end_date']) ?>
+                            <?php endif; ?>
+                        </td>
                         <td class="muted"><?= e($ab['notes'] ?: '-') ?></td>
                     </tr>
                     <?php endforeach; ?>

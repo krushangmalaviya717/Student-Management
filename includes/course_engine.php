@@ -86,6 +86,53 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
         if ($isDoubleBatch && $secondaryBatchId) {
             recalculate_expected_joining_dates($secondaryBatchId);
         }
+
+        // Send Admission Confirmation via WhatsApp (+ Push if app installed) to the Student
+        try {
+            require_once __DIR__ . '/services/WhatsAppService.php';
+            require_once __DIR__ . '/services/WebPushService.php';
+
+            $batchStmt = $pdo->prepare("SELECT name, time_slot FROM batches WHERE id = ?");
+            $batchStmt->execute([$batchId]);
+            $batchRow = $batchStmt->fetch(PDO::FETCH_ASSOC);
+            $batchLabel = trim((string)($batchRow['name'] ?? 'Regular Batch'));
+            if (!empty($batchRow['time_slot'])) {
+                $batchLabel .= ' (' . $batchRow['time_slot'] . ')';
+            }
+
+            $stName = trim((string)($student['name'] ?? 'Student'));
+            $stMobile = trim((string)($student['student_mobile'] ?? ''));
+            $startFormatted = date('d-M-Y', strtotime($entryDate));
+            $endFormatted = date('d-M-Y', strtotime($baseExpiry));
+
+            if ($stMobile !== '') {
+                require_once __DIR__ . '/services/PaymentService.php';
+                $ledger = PaymentService::getStudentFeeLedger($studentId);
+                $totalFee = (float)($ledger['total_payable'] ?? ($ledger['total_fee'] ?? 0));
+                $totalPaid = (float)($ledger['total_paid'] ?? 0);
+                $totalDue = max(0, (float)($ledger['total_due'] ?? 0));
+
+                WhatsAppService::sendStudentAdmissionConfirmation($stMobile, [
+                    'student_name' => $stName,
+                    'registration_no' => trim((string)($student['registration_no'] ?? '-')),
+                    'batch_name' => $batchLabel,
+                    'admission_status' => "Batch Joined ({$startFormatted} to {$endFormatted})",
+                    'total_fee' => $totalFee,
+                    'paid_fee' => $totalPaid,
+                    'pending_fee' => $totalDue,
+                    'app_url' => 'https://devangistudent.com/public/student/login.php',
+                ]);
+            }
+
+            WebPushService::sendToStudent(
+                $studentId,
+                '🎉 એડમિશન કન્ફર્મ થઈ ગયું!',
+                "તમારી બેચ {$batchLabel} તા. {$startFormatted} થી શરૂ થશે.",
+                '/public/student/dashboard.php'
+            );
+        } catch (Throwable $notifyErr) {
+            // Keep admission confirmation non-blocking
+        }
     } catch (Throwable $e) {
         $pdo->rollBack();
         throw $e;
