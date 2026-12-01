@@ -108,9 +108,9 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
             if ($stMobile !== '') {
                 require_once __DIR__ . '/services/PaymentService.php';
                 $ledger = PaymentService::getStudentFeeLedger($studentId);
-                $totalFee = (float)($ledger['total_payable'] ?? ($ledger['total_fee'] ?? 0));
-                $totalPaid = (float)($ledger['total_paid'] ?? 0);
-                $totalDue = max(0, (float)($ledger['total_due'] ?? 0));
+                $totalFee = (float)($ledger['total_fee_overall'] ?? ($ledger['total_course_fee'] ?? 0));
+                $totalPaid = (float)($ledger['total_paid_overall'] ?? ($ledger['total_paid'] ?? 0));
+                $totalDue = max(0, (float)($ledger['total_due_overall'] ?? ($ledger['total_due'] ?? 0)));
 
                 WhatsAppService::sendStudentAdmissionConfirmation($stMobile, [
                     'student_name' => $stName,

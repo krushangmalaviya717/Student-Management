@@ -368,12 +368,12 @@ class PaymentService
                 ];
                 $stageLabel = $stageLabels[$stage] ?? ucfirst($stage);
                 $modeLabel = strtoupper($method);
-                $remainingAfter = max(0, (float)($ledger['total_due'] ?? 0) - $amount);
+                $remainingAfter = max(0, (float)($ledger['total_due_overall'] ?? ($ledger['total_due'] ?? 0)) - $amount);
                 $remainingFormatted = $remainingAfter <= 0.01
                     ? '₹0/- (Paid in Full)'
                     : WhatsAppService::formatRupeesClean($remainingAfter);
-                $totalFee = (float)($ledger['total_payable'] ?? ($ledger['total_fee'] ?? 0));
-                $totalPaidAfter = (float)($ledger['total_paid'] ?? 0) + $amount;
+                $totalFee = (float)($ledger['total_fee_overall'] ?? ($ledger['total_course_fee'] ?? 0));
+                $totalPaidAfter = (float)($ledger['total_paid_overall'] ?? ($ledger['total_paid'] ?? 0)) + $amount;
 
                 $batchIdForMsg = (int)($stInfo['joined_batch_id'] ?? ($stInfo['preferred_batch_id'] ?? 0));
                 $batchLabel = 'Regular Batch';

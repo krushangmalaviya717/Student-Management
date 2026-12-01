@@ -603,7 +603,20 @@ class WhatsAppService
             ];
         }
 
-        return self::sendMetaMessage($toPhone, $payload, $config);
+        $res = self::sendMetaMessage($toPhone, $payload, $config);
+        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
+            $payload['template']['language']['code'] = 'en_US';
+            $res = self::sendMetaMessage($toPhone, $payload, $config);
+        }
+        try {
+            log_audit('whatsapp', null, 'student_fee_receipt', null, [
+                'to' => self::maskPhone($toPhone),
+                'template' => $templateName,
+                'success' => $res['success'] ?? false,
+                'error' => $res['error'] ?? null,
+            ]);
+        } catch (Throwable $e) {}
+        return $res;
     }
 
     /**
@@ -666,7 +679,20 @@ class WhatsAppService
             ];
         }
 
-        return self::sendMetaMessage($toPhone, $payload, $config);
+        $res = self::sendMetaMessage($toPhone, $payload, $config);
+        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
+            $payload['template']['language']['code'] = 'en_US';
+            $res = self::sendMetaMessage($toPhone, $payload, $config);
+        }
+        try {
+            log_audit('whatsapp', null, 'student_fee_receipt', null, [
+                'to' => self::maskPhone($toPhone),
+                'template' => $templateName,
+                'success' => $res['success'] ?? false,
+                'error' => $res['error'] ?? null,
+            ]);
+        } catch (Throwable $e) {}
+        return $res;
     }
 
     /**
@@ -922,7 +948,20 @@ class WhatsAppService
             ],
         ];
 
-        return self::sendMetaMessage($toPhone, $payload, $config);
+        $res = self::sendMetaMessage($toPhone, $payload, $config);
+        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
+            $payload['template']['language']['code'] = 'en_US';
+            $res = self::sendMetaMessage($toPhone, $payload, $config);
+        }
+        try {
+            log_audit('whatsapp', null, 'student_fee_receipt', null, [
+                'to' => self::maskPhone($toPhone),
+                'template' => $templateName,
+                'success' => $res['success'] ?? false,
+                'error' => $res['error'] ?? null,
+            ]);
+        } catch (Throwable $e) {}
+        return $res;
     }
 
     /**
@@ -970,6 +1009,19 @@ class WhatsAppService
             ],
         ];
 
-        return self::sendMetaMessage($toPhone, $payload, $config);
+        $res = self::sendMetaMessage($toPhone, $payload, $config);
+        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
+            $payload['template']['language']['code'] = 'en_US';
+            $res = self::sendMetaMessage($toPhone, $payload, $config);
+        }
+        try {
+            log_audit('whatsapp', null, 'student_admission_confirm', null, [
+                'to' => self::maskPhone($toPhone),
+                'template' => $templateName,
+                'success' => $res['success'] ?? false,
+                'error' => $res['error'] ?? null,
+            ]);
+        } catch (Throwable $e) {}
+        return $res;
     }
 }
