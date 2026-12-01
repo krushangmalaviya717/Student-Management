@@ -1404,7 +1404,8 @@ function sendPaymentWhatsAppOtp() {
         return;
     }
 
-    var studentName = studentsLedger[stId].name + ' (' + studentsLedger[stId].reg_no + ')';
+    var studentData = studentsLedger[stId];
+    var studentName = studentData.name + ' (' + studentData.reg_no + ')';
     var stageLabel = stageSelect.options[stageSelect.selectedIndex].text;
 
     var btn = document.getElementById('sendWaOtpBtn');
@@ -1427,13 +1428,13 @@ function sendPaymentWhatsAppOtp() {
             csrf_token: '<?= e(csrf_token()) ?>',
             context: 'payment',
             student_name: studentName,
-            student_mobile: studentData ? (studentData.student_mobile || '') : '',
+            student_mobile: studentData ? (studentData.phone || '') : '',
             batch_name: studentData ? (studentData.batch_name || '') : '',
             amount: amount,
             stage_label: stageLabel,
             method: method,
             reference_no: refNo,
-            remaining_amount: (studentData && studentData.remaining_fees) ? studentData.remaining_fees : null
+            remaining_amount: (studentData && typeof studentData.total_due !== 'undefined') ? studentData.total_due : null
         })
     })
     .then(function(r) { return r.json(); })
