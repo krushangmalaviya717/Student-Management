@@ -20,20 +20,32 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
     <title><?= htmlspecialchars($pageTitle ?? 'Devangi Student') ?></title>
     
     <!-- PWA Manifest & Meta Tags -->
-    <link rel="manifest" href="/public/student/manifest.json?v=8">
+    <link rel="manifest" href="/public/student/manifest.json?v=9">
     <meta name="theme-color" content="#1e3a8a">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Devangi Student">
-    <link rel="icon" type="image/png" sizes="192x192" href="/public/student/assets/icon-192.png?v=8">
-    <link rel="apple-touch-icon" href="/public/student/assets/icon-192.png?v=8">
+    <link rel="icon" type="image/png" sizes="192x192" href="/public/student/assets/icon-192.png?v=9">
+    <link rel="apple-touch-icon" href="/public/student/assets/icon-192.png?v=9">
+    <link rel="apple-touch-icon" sizes="180x180" href="/public/student/assets/icon-192.png?v=9">
 
-    <!-- Critical Inline Splash & Loader CSS (Prevents black/blank screen on app open) -->
+    <script>
+    try {
+        if (sessionStorage.getItem('devangi_splash_seen') === '1') {
+            document.documentElement.classList.add('ds-no-splash');
+        }
+    } catch (e) {}
+    </script>
+
+    <!-- Critical Inline Splash & Skeleton Loader CSS -->
     <style>
         html, body {
             background-color: #f8fafc;
             margin: 0;
             padding: 0;
+        }
+        html.ds-no-splash #devangiSplash {
+            display: none !important;
         }
         #devangiSplash {
             position: fixed;
@@ -143,6 +155,76 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
             font-weight: 600;
             letter-spacing: 0.4px;
         }
+
+        /* Slim Top Progress Bar (Instagram / YouTube style) */
+        #dsTopProgress {
+            position: fixed;
+            top: 0;
+            left: 0;
+            height: 3px;
+            width: 0%;
+            background: linear-gradient(90deg, #1e3a8a, #2563eb, #60a5fa);
+            z-index: 100000;
+            opacity: 0;
+            pointer-events: none;
+            transition: width 0.35s ease, opacity 0.2s ease;
+        }
+        #dsTopProgress.is-active {
+            opacity: 1;
+            width: 78%;
+        }
+
+        /* Instagram-style Content Skeleton Shimmer */
+        #devangiContentSkeleton {
+            display: none;
+            padding: 4px 0 16px;
+        }
+        body.ds-content-loading .container-app > *:not(#devangiContentSkeleton) {
+            display: none !important;
+        }
+        body.ds-content-loading #devangiContentSkeleton {
+            display: block !important;
+            animation: dsSkelFadeIn 0.16s ease;
+        }
+        .ds-skel-card {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 16px;
+            padding: 16px;
+            margin-bottom: 14px;
+            box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.04);
+        }
+        .ds-skel-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .ds-skel-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 14px;
+        }
+        .ds-skel-box {
+            background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+            background-size: 200% 100%;
+            animation: dsShimmer 1.25s infinite linear;
+            border-radius: 8px;
+        }
+        .ds-skel-circle {
+            width: 48px;
+            height: 48px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        @keyframes dsShimmer {
+            0% { background-position: 200% 0; }
+            100% { background-position: -200% 0; }
+        }
+        @keyframes dsSkelFadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
         @keyframes dsSpin {
             to { transform: rotate(360deg); }
         }
@@ -178,7 +260,9 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
 </head>
 <body>
 
-<!-- Instant Brand Splash & Loading Screen -->
+<div id="dsTopProgress"></div>
+
+<!-- Instant Brand Splash (First App Open Only) -->
 <div id="devangiSplash" role="status" aria-live="polite">
     <div class="ds-logo-wrap">
         <div class="ds-spinner-ring" id="dsSpinnerRing"></div>
@@ -198,62 +282,71 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
 (function() {
     var splash = document.getElementById('devangiSplash');
     var loaderText = document.getElementById('dsLoaderText');
-    var firstOpen = false;
-    try {
-        firstOpen = !sessionStorage.getItem('devangi_splash_seen');
-    } catch (e) {}
+    var topBar = document.getElementById('dsTopProgress');
+    var firstOpen = !document.documentElement.classList.contains('ds-no-splash');
 
     function hideSplash() {
         if (!splash) return;
         splash.classList.add('is-hidden');
     }
 
-    function showSplash(msg) {
-        if (!splash) return;
-        if (loaderText && msg) loaderText.textContent = msg;
-        splash.classList.remove('is-hidden');
+    function startContentSkeleton(clickedNavItem) {
+        if (topBar) topBar.classList.add('is-active');
+        if (document.querySelector('.container-app')) {
+            document.body.classList.add('ds-content-loading');
+        }
+        if (clickedNavItem) {
+            document.querySelectorAll('.mobile-bottom-nav .nav-item').forEach(function(item) {
+                item.classList.remove('active');
+            });
+            clickedNavItem.classList.add('active');
+        }
     }
 
-    window.addEventListener('load', function() {
-        if (firstOpen) {
+    function stopContentSkeleton() {
+        document.body.classList.remove('ds-content-loading');
+        if (topBar) {
+            topBar.classList.remove('is-active');
+            topBar.style.width = '0%';
+        }
+    }
+
+    if (firstOpen) {
+        window.addEventListener('load', function() {
             try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
             if (loaderText) loaderText.textContent = 'સ્વાગત છે!';
-            setTimeout(hideSplash, 500);
-        } else {
-            setTimeout(hideSplash, 80);
+            setTimeout(hideSplash, 480);
+        });
+        setTimeout(hideSplash, 4500);
+    } else {
+        hideSplash();
+    }
+
+    window.addEventListener('pageshow', function(e) {
+        if (e.persisted) {
+            hideSplash();
+            stopContentSkeleton();
         }
     });
 
-    // Safety fallback so splash never gets stuck if external CDN is slow/offline
-    setTimeout(hideSplash, 5000);
-
-    // Ensure back/forward navigation (bfcache) never leaves splash visible
-    window.addEventListener('pageshow', function(e) {
-        if (e.persisted) hideSplash();
-    });
-
-    // Show clean logo loader during in-app page transitions or form submits
     document.addEventListener('DOMContentLoaded', function() {
-        var navTimer = null;
+        stopContentSkeleton();
+
         document.addEventListener('click', function(e) {
             var a = e.target.closest('a[href]');
             if (!a) return;
             var href = a.getAttribute('href') || '';
             if (a.target === '_blank' || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('tel:') || href.startsWith('mailto:')) return;
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            clearTimeout(navTimer);
-            navTimer = setTimeout(function() {
-                showSplash('પેજ ખુલી રહ્યું છે...');
-            }, 120);
+
+            var navItem = a.closest('.mobile-bottom-nav .nav-item');
+            startContentSkeleton(navItem);
         });
 
         document.addEventListener('submit', function(e) {
             var form = e.target;
             if (form && form.target === '_blank') return;
-            clearTimeout(navTimer);
-            navTimer = setTimeout(function() {
-                showSplash('મહેરબાની કરીને રાહ જુઓ...');
-            }, 120);
+            if (topBar) topBar.classList.add('is-active');
         });
     });
 })();
@@ -308,4 +401,36 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
 
 <?php if ($student): ?>
 <div class="container-app">
+    <!-- Instagram-style Content Skeleton Shimmer (shown during tab switches / page loads) -->
+    <div id="devangiContentSkeleton" aria-hidden="true">
+        <div class="ds-skel-card">
+            <div class="ds-skel-row">
+                <div class="ds-skel-box ds-skel-circle"></div>
+                <div style="flex:1;">
+                    <div class="ds-skel-box" style="height:14px;width:55%;margin-bottom:8px;"></div>
+                    <div class="ds-skel-box" style="height:11px;width:38%;"></div>
+                </div>
+            </div>
+        </div>
+        <div class="ds-skel-grid">
+            <div class="ds-skel-card" style="margin-bottom:0;">
+                <div class="ds-skel-box" style="height:12px;width:60%;margin-bottom:10px;"></div>
+                <div class="ds-skel-box" style="height:22px;width:45%;"></div>
+            </div>
+            <div class="ds-skel-card" style="margin-bottom:0;">
+                <div class="ds-skel-box" style="height:12px;width:60%;margin-bottom:10px;"></div>
+                <div class="ds-skel-box" style="height:22px;width:45%;"></div>
+            </div>
+        </div>
+        <div class="ds-skel-card">
+            <div class="ds-skel-box" style="height:14px;width:42%;margin-bottom:14px;"></div>
+            <div class="ds-skel-box" style="height:12px;width:92%;margin-bottom:10px;"></div>
+            <div class="ds-skel-box" style="height:12px;width:78%;margin-bottom:10px;"></div>
+            <div class="ds-skel-box" style="height:12px;width:64%;"></div>
+        </div>
+        <div class="ds-skel-card">
+            <div class="ds-skel-box" style="height:14px;width:50%;margin-bottom:12px;"></div>
+            <div class="ds-skel-box" style="height:44px;width:100%;border-radius:10px;"></div>
+        </div>
+    </div>
 <?php endif; ?>
