@@ -68,18 +68,17 @@ $metrics = PaymentService::getPaymentMetrics();
 $pendingDues = PaymentService::getAllPendingDues();
 $activeBatches = $pdo->query("SELECT id, name FROM batches WHERE is_active = 1 ORDER BY start_time ASC")->fetchAll();
 
-// 3. Fetch ONLY active students who are registered/joined in a batch
+// 3. Fetch all eligible students (active, waiting, confirmed, paused, or with pending dues)
 $activeStudents = $pdo->query("
     SELECT s.id, s.name, s.form_no, s.registration_no, s.student_mobile, s.entry_date,
-           s.status, s.form_status, s.joined_batch_id, s.secondary_batch_id,
+           s.status, s.form_status,
+           COALESCE(s.joined_batch_id, s.preferred_batch_id, 0) AS joined_batch_id,
+           s.secondary_batch_id,
            b.name AS batch_name
     FROM students s
-    LEFT JOIN batches b ON b.id = s.joined_batch_id
+    LEFT JOIN batches b ON b.id = COALESCE(s.joined_batch_id, s.preferred_batch_id)
     WHERE s.is_temporary = 0
-      AND s.joined_batch_id IS NOT NULL
-      AND (s.status IN ('active', 'extended') OR s.course_status IN ('active', 'extended'))
-      AND s.is_paused = 0
-      AND s.status != 'paused'
+      AND s.status NOT IN ('cancelled', 'dropped')
     ORDER BY s.name ASC
 ")->fetchAll();
 
