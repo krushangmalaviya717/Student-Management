@@ -649,7 +649,7 @@ async function openQrPhotoModal() {
     statusTxt.style.color = '#1d4ed8';
 
     try {
-        const res = await fetch('<?= e(url('api/qr_photo.php?action=create')) ?>', { method: 'POST' });
+        const res = await fetch(<?= json_encode(url('api/qr_photo.php?action=create')) ?>, { method: 'POST', credentials: 'same-origin' });
         const data = await res.json();
         if (!res.ok || !data.success) {
             throw new Error(data.message || 'Could not start QR session.');
@@ -663,7 +663,7 @@ async function openQrPhotoModal() {
         if (qrPollTimer) clearInterval(qrPollTimer);
         qrPollTimer = setInterval(async function() {
             try {
-                const pollRes = await fetch('<?= e(url('api/qr_photo.php?action=poll&token=')) ?>' + encodeURIComponent(data.token));
+                const pollRes = await fetch(<?= json_encode(url('api/qr_photo.php?action=poll')) ?> + '&token=' + encodeURIComponent(data.token), { credentials: 'same-origin', cache: 'no-store' });
                 const pollData = await pollRes.json();
                 if (pollData.status === 'uploaded' && pollData.image_data) {
                     closeQrPhotoModal();
