@@ -21,15 +21,12 @@ function get_permission_groups(): array
                 'students.create'          => 'New Student Registration (Add Student)',
                 'students.edit'            => 'Edit Student Details & Photo',
                 'students.delete'          => 'Delete Student Record',
-                'students.export'          => 'Export Students Directory CSV',
                 'students.waiting_list'    => 'View Waiting List',
-                'students.confirm_joining' => 'Confirm Joining & Allot Batch',
                 'students.pause_resume'    => 'Pause / Hold & Resume Course',
                 'students.batch_mode'      => 'Switch Single / Double Batch & +Extra Batch',
                 'students.extend'          => 'Extend Course & Manage Extensions',
                 'students.fees_edit'       => 'Edit Student Fee Structure & Alumni Re-Enroll',
-                'students.complete_reopen' => 'Mark Course Completed / Reopen Course',
-                'students.print'           => 'Print Official Form / Invoice / Receipt',
+                'students.complete_reopen' => 'Mark Course Completed',
             ],
         ],
         'batches' => [
@@ -58,18 +55,15 @@ function get_permission_groups(): array
             'items' => [
                 'payments.collect'        => 'Collect Student Payments (OTP Required)',
                 'payments.history'        => 'View Payment History & Receipts',
-                'payments.export'         => 'Export Payment History / Dues CSV',
                 'payments.delete'         => 'Cancel / Delete Receipts (OTP Required)',
                 'payments.manual_receipt' => 'Issue Manual / Temp Receipts',
                 'expenses.view'           => 'View Daily Expenses & Closing Report',
-                'expenses.manage'         => 'Add / Delete Daily Expenses & Send Report',
             ],
         ],
         'reports' => [
             'title' => 'Reports',
             'items' => [
                 'reports.view'   => 'View Financial & Batch Reports',
-                'reports.export' => 'Export Reports CSV',
             ],
         ],
         'communication' => [
@@ -86,7 +80,60 @@ function get_permission_groups(): array
                 'users.manage'    => 'Manage System Users',
                 'settings.manage' => 'System Settings & Fee Plans',
                 'audit.view'      => 'View Audit Log',
-                'import.manage'   => 'Data Import',
+                'import.manage'   => 'Data Import (CSV / Excel)',
+            ],
+        ],
+    ];
+}
+
+/**
+ * General sub-page / sub-option dropdowns nested directly under parent permissions.
+ * - 'requires_parent' => true: parent stays checked when any child is checked (e.g. view -> export/manage).
+ * - 'requires_parent' => false: parent means "Full Access (All Sub-Tabs)" and is checked only when all children are checked.
+ */
+function get_permission_sub_options(): array
+{
+    return [
+        'students.view' => [
+            'requires_parent' => true,
+            'items' => [
+                'students.export' => 'Export Students Directory CSV',
+                'students.print'  => 'Print Official Form / Invoice / Receipt',
+            ],
+        ],
+        'students.waiting_list' => [
+            'requires_parent' => true,
+            'items' => [
+                'students.confirm_joining' => 'Confirm Joining & Allot Batch',
+            ],
+        ],
+        'payments.history' => [
+            'requires_parent' => true,
+            'items' => [
+                'payments.export' => 'Export Payment History / Dues CSV',
+            ],
+        ],
+        'expenses.view' => [
+            'requires_parent' => true,
+            'items' => [
+                'expenses.manage' => 'Add / Delete Daily Expenses & Send Report',
+            ],
+        ],
+        'reports.view' => [
+            'requires_parent' => true,
+            'items' => [
+                'reports.export' => 'Export Reports CSV',
+            ],
+        ],
+        'settings.manage' => [
+            'requires_parent' => false,
+            'items' => [
+                'settings.form_fields' => 'Form Fields Customizer (Show/Hide & Required)',
+                'settings.branding'    => 'Institute Branding & Print Rules',
+                'settings.fees'        => 'Fees, Course Plans & Extension Rate',
+                'settings.course'      => 'Course Duration & Batch Rules',
+                'settings.numbering'   => 'Document & Receipt Numbering',
+                'settings.whatsapp'    => 'Admin WhatsApp & OTP Numbers (Sensitive)',
             ],
         ],
     ];
@@ -100,7 +147,12 @@ function all_permission_keys(): array
             $keys[] = $key;
         }
     }
-    return $keys;
+    foreach (get_permission_sub_options() as $subCfg) {
+        foreach (array_keys($subCfg['items']) as $childKey) {
+            $keys[] = $childKey;
+        }
+    }
+    return array_values(array_unique($keys));
 }
 
 function default_permissions_for_role(string $roleName): array

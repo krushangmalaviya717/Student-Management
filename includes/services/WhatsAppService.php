@@ -316,7 +316,7 @@ class WhatsAppService
 
         $pdo = db();
 
-        // Rate limiting: 60-second resend cooldown per user + max 5 requests per 15 minutes
+        // Rate limiting: 60-second resend cooldown per user + max 20 requests per 15 minutes (5-min lockout)
         $cdStmt = $pdo->prepare("
             SELECT TIMESTAMPDIFF(SECOND, created_at, NOW()) AS elapsed
             FROM payment_otps
@@ -332,10 +332,10 @@ class WhatsAppService
 
         self::consumeSendQuota(
             'pay_otp_send_user_' . $requestedBy,
-            5,
+            20,
             900,
-            900,
-            'Too many OTP requests. Please wait a few minutes before requesting another OTP.'
+            300,
+            'Too many OTP requests (20 in 15 minutes). Please wait 5 minutes before requesting another OTP.'
         );
 
         // Expire previous pending OTPs requested by this user to keep table clean

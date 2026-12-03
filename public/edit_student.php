@@ -63,6 +63,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $registration_no = trim($_POST['registration_no'] ?? '');
         $entry_date = $_POST['entry_date'] ?: null;
         $final_expiry_date = $_POST['final_expiry_date'] ?: null;
+        if ($entry_date && $final_expiry_date && $final_expiry_date < $entry_date) {
+            throw new RuntimeException('Final Expiry Date (Last Class Day) cannot be earlier than Entry Date.');
+        }
         $status = $_POST['status'] ?? $student['status'];
         $joined_batch_id = !empty($_POST['joined_batch_id']) ? (int)$_POST['joined_batch_id'] : null;
 

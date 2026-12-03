@@ -101,6 +101,7 @@ class PaymentService
         $pdo = db();
         $stStmt = $pdo->prepare("
             SELECT id, name, form_no, registration_no, entry_date, expected_joining_date, status, form_status, is_imported,
+                   COALESCE(course_cycle, 1) AS course_cycle,
                    form_fee_amount, joining_fee_amount, second_payment_amount, total_course_fee
             FROM students 
             WHERE id = ?
@@ -118,14 +119,15 @@ class PaymentService
         $secondPaymentAmt = !empty($student['second_payment_amount']) ? (float)$student['second_payment_amount'] : (float)get_setting('second_payment_amount', 4000);
         $totalCourseFee = !empty($student['total_course_fee']) ? (float)$student['total_course_fee'] : ($formFeeAmt + $joiningFeeAmt + $secondPaymentAmt);
 
-        // Fetch all successful payments for this student
+        // Fetch all successful payments for this student's current course cycle
+        $courseCycle = max(1, (int)($student['course_cycle'] ?? 1));
         $pStmt = $pdo->prepare("
             SELECT stage, COALESCE(SUM(amount), 0) AS paid_amount, COUNT(*) as tx_count
             FROM payments 
-            WHERE student_id = ? AND status = 'success' 
+            WHERE student_id = ? AND COALESCE(course_cycle, 1) = ? AND status = 'success' 
             GROUP BY stage
         ");
-        $pStmt->execute([$studentId]);
+        $pStmt->execute([$studentId, $courseCycle]);
         $paidByStage = [];
         foreach ($pStmt->fetchAll() as $row) {
             $paidByStage[$row['stage']] = [
@@ -305,14 +307,17 @@ class PaymentService
         $pdo->beginTransaction();
         try {
             $receiptNo = generate_receipt_no();
+            $cycleStmt = $pdo->prepare("SELECT COALESCE(course_cycle, 1) FROM students WHERE id = ?");
+            $cycleStmt->execute([$studentId]);
+            $courseCycle = max(1, (int)$cycleStmt->fetchColumn());
             $stmt = $pdo->prepare("
                 INSERT INTO payments (
-                    student_id, stage, extension_id, amount, method, 
+                    student_id, course_cycle, stage, extension_id, amount, method, 
                     reference_no, receipt_no, status, collected_by, payment_date
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'success', ?, NOW())
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'success', ?, NOW())
             ");
             $stmt->execute([
-                $studentId, $stage, $extensionId, $amount, $method, 
+                $studentId, $courseCycle, $stage, $extensionId, $amount, $method, 
                 $referenceNo, $receiptNo, $collectedBy
             ]);
             $paymentId = (int)$pdo->lastInsertId();

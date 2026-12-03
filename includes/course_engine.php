@@ -299,7 +299,14 @@ function get_course_progress(array $student): array
         ? CoursePlanService::countWorkingDays(max($entryStr, $tomorrowStr), $expiryStr)
         : 0;
 
-    $status = ($todayStr > $expiryStr) ? 'completed' : 'active';
+    $todayEnded = false;
+    if ($todayStr === $expiryStr) {
+        $batchEnd = CoursePlanService::getStudentDailyBatchEndTime($student);
+        if ($batchEnd !== null && date('H:i:s') >= $batchEnd) {
+            $todayEnded = true;
+        }
+    }
+    $status = ($todayStr > $expiryStr || $todayEnded) ? 'completed' : 'active';
 
     return [
         'status' => $status,

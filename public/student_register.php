@@ -49,6 +49,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $snapSecondPayment = $plan['second_payment'];
         $snapTotalCourseFee = $plan['total_fee'];
 
+        $isOldRejoin = !empty($_POST['old_student_rejoin']);
+        $rejoinDiscount = 0.0;
+        if ($isOldRejoin) {
+            $rejoinDiscount = max(0.0, (float)get_setting('old_student_rejoin_discount', 500));
+            $remDisc = min($rejoinDiscount, $snapJoiningFee + $snapSecondPayment);
+            $fromJoin = min($remDisc, $snapJoiningFee);
+            $snapJoiningFee -= $fromJoin;
+            $remDisc -= $fromJoin;
+            if ($remDisc > 0) {
+                $snapSecondPayment = max(0.0, $snapSecondPayment - $remDisc);
+            }
+            $snapTotalCourseFee = $snapFormFee + $snapJoiningFee + $snapSecondPayment;
+        }
+
         $pdo->beginTransaction();
         $formNo = generate_form_no();
         $stmt = $pdo->prepare(
@@ -110,7 +124,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
         }
 
-        log_audit('student', $studentId, 'create_draft', null, ['form_no' => $formNo, 'name' => $data['name']]);
+        log_audit('student', $studentId, 'create_draft', null, [
+            'form_no' => $formNo,
+            'name' => $data['name'],
+            'old_student_rejoin' => $isOldRejoin ? 1 : 0,
+            'rejoin_discount' => $rejoinDiscount,
+            'total_course_fee' => $snapTotalCourseFee,
+        ]);
         $pdo->commit();
 
         flash('success', "Student form #$formNo registered successfully. Please collect the form fee in the Payments tab.");
@@ -353,7 +373,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <?php if ($fields['photo']['visible']): ?>
             <div class="<?= !$fields['education']['visible'] ? 'col-full' : '' ?>">
                 <label for="photoInput">Photo (35mm x 45mm Passport Crop) <?= $fields['photo']['required'] ? '<span class="req-star">*</span>' : '' ?></label>
-                <input type="file" id="photoInput" name="photo" accept="image/*" <?= $fields['photo']['required'] ? 'required' : '' ?> style="padding: 5px 10px; height: auto;">
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <input type="file" id="photoInput" name="photo" accept="image/*" <?= $fields['photo']['required'] ? 'required' : '' ?> style="padding: 5px 10px; height: auto; flex: 1; min-width: 180px;">
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="openQrPhotoModal()" style="white-space: nowrap; height: 36px; padding: 0 12px;">
+                        Scan QR from Phone
+                    </button>
+                </div>
                 <div id="previewBox" class="crop-preview-box">
                     <img id="previewImg" src="" alt="Cropped Preview">
                 </div>
@@ -393,9 +418,14 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <?php endif; ?>
 
         <div class="section-title">Course Plan &amp; Batch Preference <span class="req-star">*</span></div>
+        <?php
+        $rejoinDiscountCfg = max(0.0, (float)get_setting('old_student_rejoin_discount', 500));
+        $isOldRejoinChecked = !empty($_POST['old_student_rejoin']) || !empty($_GET['old_rejoin']);
+        $default45Days = max(1, (int)get_setting('course_duration_days', 45));
+        $selCourseDays = (int)($_POST['course_duration_days'] ?? ($isOldRejoinChecked ? $default45Days : $default45Days));
+        ?>
         <div class="form-group">
             <label style="margin-bottom: 8px;">Select Course Duration &amp; Fee Plan <span class="req-star">*</span></label>
-            <?php $selCourseDays = (int)($_POST['course_duration_days'] ?? get_setting('course_duration_days', 45)); ?>
             <div class="radio-pill-grid" style="grid-template-columns: repeat(2, 1fr); margin-bottom: 10px;">
                 <?php foreach ($coursePlans as $cDays => $cp): ?>
                 <label class="radio-pill-option" style="flex-direction: column; align-items: flex-start; padding: 12px 14px; gap: 4px; height: auto;">
@@ -408,6 +438,14 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     </div>
                 </label>
                 <?php endforeach; ?>
+            </div>
+
+            <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; padding: 10px 14px; margin-top: 8px;">
+                <label class="checkbox-label" for="old_student_rejoin" style="margin: 0;">
+                    <input type="checkbox" name="old_student_rejoin" value="1" id="old_student_rejoin" <?= $isOldRejoinChecked ? 'checked' : '' ?> onchange="toggleOldStudentRejoin(this.checked)">
+                    <span style="font-weight: 600; color: #166534;">Old Student Re-Join (Not in DB) &mdash; ₹<?= number_format($rejoinDiscountCfg, 0) ?> Discount</span>
+                </label>
+                <div id="oldRejoinFeeNote" style="font-size: 12px; color: #15803d; margin-top: 4px; padding-left: 24px; display: <?= $isOldRejoinChecked ? 'block' : 'none' ?>;"></div>
             </div>
         </div>
 
@@ -521,6 +559,22 @@ require_once __DIR__ . '/../includes/layout_header.php';
     </div>
 </div>
 
+<!-- QR Phone Photo Transfer Modal -->
+<div class="crop-modal-overlay" id="qrPhotoModal">
+    <div class="crop-modal" style="max-width: 380px;">
+        <h3 style="margin: 0 0 4px; color: var(--text); font-size: 16px;">Scan QR with Phone</h3>
+        <p class="muted" style="font-size: 12.5px; margin: 0 0 14px;">Scan this QR from your phone camera to take or upload the student's photo directly to this form.</p>
+        <div id="qrImgWrap" style="min-height: 224px; display: flex; align-items: center; justify-content: center; background: #f8fafc; border: 1px solid var(--border-light); border-radius: 10px; margin-bottom: 12px;">
+            <span class="muted" style="font-size: 13px;">Generating QR code...</span>
+        </div>
+        <div id="qrStatusText" style="font-size: 12.5px; color: #1d4ed8; font-weight: 600; margin-bottom: 12px;">Waiting for photo from phone...</div>
+        <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn btn-secondary" style="flex: 1;" onclick="copyQrUploadLink()">Copy Link</button>
+            <button type="button" class="btn btn-secondary" style="flex: 1;" onclick="closeQrPhotoModal()">Cancel</button>
+        </div>
+    </div>
+</div>
+
 <script>
 const anyBatchEl = document.getElementById('any_batch');
 const batchSelectEl = document.getElementById('batchSelect');
@@ -551,32 +605,103 @@ const FRAME_H = 251;
 const FRAME_X = 52;
 const FRAME_Y = 24;
 
+function openCropperWithSrc(src) {
+    img = new Image();
+    img.onload = function() {
+        const minScale = Math.max(FRAME_W / img.width, FRAME_H / img.height);
+        scale = minScale;
+        zoomSlider.min = (minScale * 0.5).toFixed(2);
+        zoomSlider.max = (minScale * 4.0).toFixed(2);
+        zoomSlider.value = minScale;
+
+        posX = FRAME_X + (FRAME_W - img.width * scale) / 2;
+        posY = FRAME_Y + (FRAME_H - img.height * scale) / 2;
+
+        cropModal.style.display = 'flex';
+        draw();
+    };
+    img.src = src;
+}
+
 if (photoInput) {
     photoInput.addEventListener('change', function(e) {
         const files = e.target.files;
         if (files && files.length > 0) {
-            const file = files[0];
             const reader = new FileReader();
             reader.onload = function(event) {
-                img = new Image();
-                img.onload = function() {
-                    const minScale = Math.max(FRAME_W / img.width, FRAME_H / img.height);
-                    scale = minScale;
-                    zoomSlider.min = (minScale * 0.5).toFixed(2);
-                    zoomSlider.max = (minScale * 4.0).toFixed(2);
-                    zoomSlider.value = minScale;
-
-                    posX = FRAME_X + (FRAME_W - img.width * scale) / 2;
-                    posY = FRAME_Y + (FRAME_H - img.height * scale) / 2;
-
-                    cropModal.style.display = 'flex';
-                    draw();
-                };
-                img.src = event.target.result;
+                openCropperWithSrc(event.target.result);
             };
-            reader.readAsDataURL(file);
+            reader.readAsDataURL(files[0]);
         }
     });
+}
+
+let qrPollTimer = null;
+let currentQrUploadUrl = '';
+
+async function openQrPhotoModal() {
+    const modal = document.getElementById('qrPhotoModal');
+    const imgWrap = document.getElementById('qrImgWrap');
+    const statusTxt = document.getElementById('qrStatusText');
+    modal.style.display = 'flex';
+    imgWrap.innerHTML = '<span class="muted" style="font-size: 13px;">Generating QR code...</span>';
+    statusTxt.textContent = 'Preparing session...';
+    statusTxt.style.color = '#1d4ed8';
+
+    try {
+        const res = await fetch('<?= e(url('api/qr_photo.php?action=create')) ?>', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+            throw new Error(data.message || 'Could not start QR session.');
+        }
+
+        currentQrUploadUrl = data.upload_url;
+        const qrImgUrl = 'https://api.qrserver.com/v1/create-qr-code/?size=210x210&data=' + encodeURIComponent(currentQrUploadUrl);
+        imgWrap.innerHTML = '<img src="' + qrImgUrl + '" alt="Scan QR" style="width:210px; height:210px; border-radius:8px;">';
+        statusTxt.textContent = 'Waiting for photo from phone...';
+
+        if (qrPollTimer) clearInterval(qrPollTimer);
+        qrPollTimer = setInterval(async function() {
+            try {
+                const pollRes = await fetch('<?= e(url('api/qr_photo.php?action=poll&token=')) ?>' + encodeURIComponent(data.token));
+                const pollData = await pollRes.json();
+                if (pollData.status === 'uploaded' && pollData.image_data) {
+                    closeQrPhotoModal();
+                    if (photoInput) photoInput.removeAttribute('required');
+                    openCropperWithSrc(pollData.image_data);
+                } else if (pollData.status === 'expired') {
+                    clearInterval(qrPollTimer);
+                    qrPollTimer = null;
+                    statusTxt.textContent = 'QR expired. Close and click "Scan QR from Phone" again.';
+                    statusTxt.style.color = '#b91c1c';
+                }
+            } catch (e) {
+                // Ignore transient poll errors
+            }
+        }, 2000);
+    } catch (err) {
+        imgWrap.innerHTML = '<span style="color:#b91c1c; font-size:13px; padding:12px;">' + err.message + '</span>';
+        statusTxt.textContent = '';
+    }
+}
+
+function closeQrPhotoModal() {
+    if (qrPollTimer) {
+        clearInterval(qrPollTimer);
+        qrPollTimer = null;
+    }
+    document.getElementById('qrPhotoModal').style.display = 'none';
+}
+
+function copyQrUploadLink() {
+    if (!currentQrUploadUrl) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(currentQrUploadUrl).then(function() {
+            document.getElementById('qrStatusText').textContent = 'Link copied! You can send it via WhatsApp too.';
+        });
+    } else {
+        prompt('Copy this upload link:', currentQrUploadUrl);
+    }
 }
 
 function draw() {
@@ -654,6 +779,15 @@ document.addEventListener('DOMContentLoaded', function() {
 });
 
 var coursePlansData = <?= json_encode($coursePlans) ?>;
+var oldRejoinDiscount = <?= json_encode($rejoinDiscountCfg) ?>;
+var defaultFullDays = <?= (int)$default45Days ?>;
+function toggleOldStudentRejoin(checked) {
+    if (checked) {
+        var r45 = document.querySelector('input[name="course_duration_days"][value="' + defaultFullDays + '"]');
+        if (r45) r45.checked = true;
+    }
+    updateCoursePlanPreview();
+}
 function toggleAnyBatch(checked) {
     var batchSel = document.getElementById('batchSelect');
     if (batchSel) batchSel.disabled = checked;
@@ -668,6 +802,17 @@ function updateCoursePlanPreview() {
     var days = el ? parseInt(el.value, 10) : 45;
     var plan = coursePlansData[days] || Object.values(coursePlansData)[0];
     if (!plan) return;
+    var rejoinChk = document.getElementById('old_student_rejoin');
+    var rejoinNote = document.getElementById('oldRejoinFeeNote');
+    if (rejoinChk && rejoinNote) {
+        if (rejoinChk.checked) {
+            var netFee = Math.max(0, (parseFloat(plan.total_fee) || 0) - oldRejoinDiscount);
+            rejoinNote.style.display = 'block';
+            rejoinNote.innerHTML = 'Applied: Regular ₹' + Number(plan.total_fee).toLocaleString('en-IN') + ' &minus; ₹' + Number(oldRejoinDiscount).toLocaleString('en-IN') + ' = <strong>₹' + Number(netFee).toLocaleString('en-IN') + ' Total</strong> (saved into database).';
+        } else {
+            rejoinNote.style.display = 'none';
+        }
+    }
     var totalBatches = parseInt(plan.total_batches, 10) || 39;
     var doubleDays = Math.floor(totalBatches / 2);
     var singleDays = totalBatches % 2;

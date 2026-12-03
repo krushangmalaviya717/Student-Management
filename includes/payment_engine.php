@@ -14,10 +14,13 @@ function record_payment(
     $pdo->beginTransaction();
     try {
         $receiptNo = generate_receipt_no();
+        $cycleStmt = $pdo->prepare("SELECT COALESCE(course_cycle, 1) FROM students WHERE id = ?");
+        $cycleStmt->execute([$studentId]);
+        $courseCycle = max(1, (int)$cycleStmt->fetchColumn());
         $pdo->prepare(
-            "INSERT INTO payments (student_id, stage, extension_id, amount, method, reference_no, receipt_no, status, collected_by, payment_date)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'success', ?, NOW())"
-        )->execute([$studentId, $stage, $extensionId, $amount, $method, $referenceNo, $receiptNo, $collectedBy]);
+            "INSERT INTO payments (student_id, course_cycle, stage, extension_id, amount, method, reference_no, receipt_no, status, collected_by, payment_date)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'success', ?, NOW())"
+        )->execute([$studentId, $courseCycle, $stage, $extensionId, $amount, $method, $referenceNo, $receiptNo, $collectedBy]);
         $paymentId = (int)$pdo->lastInsertId();
 
         if ($extensionId) {
@@ -45,11 +48,15 @@ function record_payment(
 /** Sum of payments received for a student, by stage. */
 function get_student_payment_summary(int $studentId): array
 {
-    $stmt = db()->prepare(
+    $pdo = db();
+    $cycleStmt = $pdo->prepare("SELECT COALESCE(course_cycle, 1) FROM students WHERE id = ?");
+    $cycleStmt->execute([$studentId]);
+    $courseCycle = max(1, (int)$cycleStmt->fetchColumn());
+    $stmt = $pdo->prepare(
         "SELECT stage, SUM(amount) AS total, COUNT(*) AS count
-         FROM payments WHERE student_id = ? AND status = 'success' GROUP BY stage"
+         FROM payments WHERE student_id = ? AND COALESCE(course_cycle, 1) = ? AND status = 'success' GROUP BY stage"
     );
-    $stmt->execute([$studentId]);
+    $stmt->execute([$studentId, $courseCycle]);
     $rows = $stmt->fetchAll();
     $summary = [];
     foreach ($rows as $r) {

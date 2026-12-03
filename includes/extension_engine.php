@@ -94,7 +94,22 @@ function create_extension(
         $oldExpiry = $student['final_expiry_date'];
         $calc = calculate_extension_line_items($oldExpiry, $extensionDays);
         $nextDay = (new DateTime($oldExpiry))->modify('+1 day')->format('Y-m-d');
-        $newExpiry = CoursePlanService::addWorkingDays($nextDay, $extensionDays);
+        $isDouble = !empty($student['is_double_batch']);
+        $newRemBatches = null;
+        if ($isDouble) {
+            CoursePlanService::ensureSchema();
+            $est = CoursePlanService::getRemainingBatchesEstimate($student);
+            $oldRem = max(0, (int)$est['remaining_batches']);
+            $newRemBatches = $oldRem + $extensionDays;
+            $oldDays = CoursePlanService::getDoubleBatchBreakdown(max(1, $oldRem))['total_working_days'];
+            $newDays = CoursePlanService::getDoubleBatchBreakdown(max(1, $newRemBatches))['total_working_days'];
+            $extraWorkingDays = max(0, $newDays - ($oldRem > 0 ? $oldDays : 0));
+            $newExpiry = $extraWorkingDays > 0
+                ? CoursePlanService::addWorkingDays($nextDay, $extraWorkingDays)
+                : $oldExpiry;
+        } else {
+            $newExpiry = CoursePlanService::addWorkingDays($nextDay, $extensionDays);
+        }
 
         $finalAmount = $manualOverrideAmount ?? $calc['total'];
         $isOverride = $manualOverrideAmount !== null && abs($manualOverrideAmount - $calc['total']) > 0.001;
@@ -126,6 +141,22 @@ function create_extension(
             "INSERT INTO course_adjustments (student_id, adjustment_type, days_added, old_expiry_date, new_expiry_date, note, created_by)
              VALUES (?, 'extension', ?, ?, ?, ?, ?)"
         )->execute([$studentId, $extensionDays, $oldExpiry, $newExpiry, $reason, $approvedBy]);
+
+        if ($isDouble && $newRemBatches !== null) {
+            $pdo->prepare("
+                INSERT INTO student_batch_mode_logs
+                    (student_id, action_type, effective_date, batches_remaining, old_expiry_date, new_expiry_date, secondary_batch_id, notes, created_by)
+                VALUES (?, 'missed_batch_credit', CURDATE(), ?, ?, ?, ?, ?, ?)
+            ")->execute([
+                $studentId,
+                $newRemBatches,
+                $oldExpiry,
+                $newExpiry,
+                !empty($student['secondary_batch_id']) ? (int)$student['secondary_batch_id'] : null,
+                'Extension (+' . $extensionDays . ' batch)' . ($reason ? ': ' . $reason : ''),
+                $approvedBy,
+            ]);
+        }
 
         // Invoice
         $invoiceNo = generate_invoice_no();

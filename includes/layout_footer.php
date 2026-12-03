@@ -104,5 +104,25 @@
     });
 })();
 </script>
+<?php if (function_exists('is_logged_in') && is_logged_in() && get_setting('daily_report_last_sent_date', '') !== date('Y-m-d')):
+    $nowTs = time();
+    $targetTs = strtotime(date('Y-m-d') . ' 19:10:02');
+    $delayMs = max(0, ($targetTs - $nowTs) * 1000);
+?>
+<script>
+(function () {
+    var delayMs = <?= (int)$delayMs ?>;
+    var cronUrl = <?= json_encode(url('api/daily_report_cron.php')) ?>;
+    function triggerDailyClosingReport() {
+        fetch(cronUrl, { method: 'POST', credentials: 'same-origin' }).catch(function () {});
+    }
+    if (delayMs === 0) {
+        triggerDailyClosingReport();
+    } else if (delayMs <= 43200000) {
+        setTimeout(triggerDailyClosingReport, delayMs);
+    }
+})();
+</script>
+<?php endif; ?>
 </body>
 </html>

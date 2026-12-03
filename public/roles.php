@@ -6,6 +6,7 @@ require_permission('roles.manage');
 $pdo = db();
 $error = null;
 $permGroups = get_permission_groups();
+$permSubOptions = get_permission_sub_options();
 $validPermKeys = all_permission_keys();
 
 $editRole = null;
@@ -268,6 +269,43 @@ require_once __DIR__ . '/../includes/layout_header.php';
 .switch-toggle input:checked + .switch-slider:before {
     transform: translateX(20px);
 }
+.perm-item-wrap {
+    display: flex;
+    flex-direction: column;
+}
+.perm-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.perm-sub-toggle {
+    background: #f1f5f9;
+    border: 1px solid #cbd5e1;
+    color: #334155;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.perm-sub-toggle:hover {
+    background: #e2e8f0;
+}
+.perm-sub-list {
+    margin: 4px 0 6px 22px;
+    padding: 6px 10px;
+    border-left: 2px solid #cbd5e1;
+    background: #f8fafc;
+    border-radius: 0 8px 8px 0;
+    display: none;
+    flex-direction: column;
+    gap: 4px;
+}
+.perm-sub-list.open {
+    display: flex;
+}
 </style>
 
 <div class="page-header">
@@ -421,17 +459,60 @@ require_once __DIR__ . '/../includes/layout_header.php';
                         <span><?= e($group['title']) ?></span>
                     </label>
                     <div class="perm-card-list">
-                        <?php foreach ($group['items'] as $permKey => $permLabel): ?>
-                            <label class="perm-item">
-                                <input type="checkbox"
-                                       class="perm-item-cb"
-                                       data-group="<?= e($groupKey) ?>"
-                                       name="permissions[]"
-                                       value="<?= e($permKey) ?>"
-                                       <?= in_array($permKey, $selectedPerms, true) ? 'checked' : '' ?>
-                                       onchange="syncGroupMasterState('<?= e($groupKey) ?>')">
-                                <span><?= e($permLabel) ?></span>
-                            </label>
+                        <?php foreach ($group['items'] as $permKey => $permLabel):
+                            $subCfg = $permSubOptions[$permKey] ?? null;
+                            $subItems = $subCfg ? $subCfg['items'] : [];
+                            $requiresParent = $subCfg ? !empty($subCfg['requires_parent']) : true;
+                            $hasCheckedChild = false;
+                            foreach (array_keys($subItems) as $ck) {
+                                if (in_array($ck, $selectedPerms, true)) {
+                                    $hasCheckedChild = true;
+                                    break;
+                                }
+                            }
+                            $parentChecked = in_array($permKey, $selectedPerms, true);
+                        ?>
+                            <div class="perm-item-wrap">
+                                <div class="perm-item-row">
+                                    <label class="perm-item" style="flex:1;">
+                                        <input type="checkbox"
+                                               class="perm-item-cb <?= $subItems ? 'perm-parent-cb' : '' ?>"
+                                               data-group="<?= e($groupKey) ?>"
+                                               data-perm-key="<?= e($permKey) ?>"
+                                               data-requires-parent="<?= $requiresParent ? '1' : '0' ?>"
+                                               name="permissions[]"
+                                               value="<?= e($permKey) ?>"
+                                               <?= $parentChecked ? 'checked' : '' ?>
+                                               onchange="onParentPermChange('<?= e($groupKey) ?>', '<?= e($permKey) ?>', this.checked)">
+                                        <span><?= e($permLabel) ?></span>
+                                    </label>
+                                    <?php if ($subItems): ?>
+                                        <button type="button" class="perm-sub-toggle" data-sub-btn="<?= e($permKey) ?>" onclick="toggleSubOptions('<?= e($permKey) ?>')">
+                                            <?= $hasCheckedChild ? '▾' : '▸' ?> Sub (<?= count($subItems) ?>)
+                                        </button>
+                                    <?php endif; ?>
+                                </div>
+                                <?php if ($subItems): ?>
+                                    <div class="perm-sub-list <?= $hasCheckedChild ? 'open' : '' ?>" id="sub-list-<?= e($permKey) ?>">
+                                        <?php foreach ($subItems as $childKey => $childLabel):
+                                            $childChecked = in_array($childKey, $selectedPerms, true) || (!$requiresParent && $parentChecked);
+                                        ?>
+                                            <label class="perm-item" style="font-size:12.5px;">
+                                                <input type="checkbox"
+                                                       class="perm-item-cb perm-child-cb"
+                                                       data-group="<?= e($groupKey) ?>"
+                                                       data-parent-key="<?= e($permKey) ?>"
+                                                       data-requires-parent="<?= $requiresParent ? '1' : '0' ?>"
+                                                       name="permissions[]"
+                                                       value="<?= e($childKey) ?>"
+                                                       <?= $childChecked ? 'checked' : '' ?>
+                                                       onchange="onChildPermChange('<?= e($groupKey) ?>', '<?= e($permKey) ?>')">
+                                                <span><?= e($childLabel) ?></span>
+                                            </label>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php endif; ?>
+                            </div>
                         <?php endforeach; ?>
                     </div>
                 </div>
@@ -448,9 +529,57 @@ require_once __DIR__ . '/../includes/layout_header.php';
 </div>
 
 <script>
+function toggleSubOptions(parentKey) {
+    var list = document.getElementById('sub-list-' + parentKey);
+    var btn = document.querySelector('[data-sub-btn="' + parentKey + '"]');
+    if (!list) return;
+    var isOpen = list.classList.toggle('open');
+    if (btn) {
+        btn.textContent = (isOpen ? '▾' : '▸') + btn.textContent.slice(1);
+    }
+}
+
+function onParentPermChange(groupKey, parentKey, checked) {
+    var children = document.querySelectorAll('.perm-child-cb[data-parent-key="' + parentKey + '"]');
+    if (children.length > 0) {
+        var parentEl = document.querySelector('.perm-parent-cb[data-perm-key="' + parentKey + '"]');
+        var reqParent = parentEl && parentEl.getAttribute('data-requires-parent') === '1';
+        if (!reqParent || !checked) {
+            children.forEach(function(c) { c.checked = checked; });
+        }
+        if (checked) {
+            var list = document.getElementById('sub-list-' + parentKey);
+            var btn = document.querySelector('[data-sub-btn="' + parentKey + '"]');
+            if (list && !list.classList.contains('open')) {
+                list.classList.add('open');
+                if (btn) btn.textContent = '▾' + btn.textContent.slice(1);
+            }
+        }
+    }
+    syncGroupMasterState(groupKey);
+}
+
+function onChildPermChange(groupKey, parentKey) {
+    var parentEl = document.querySelector('.perm-parent-cb[data-perm-key="' + parentKey + '"]');
+    var children = Array.from(document.querySelectorAll('.perm-child-cb[data-parent-key="' + parentKey + '"]'));
+    if (parentEl && children.length > 0) {
+        var reqParent = parentEl.getAttribute('data-requires-parent') === '1';
+        var checkedCount = children.filter(function(c) { return c.checked; }).length;
+        if (reqParent) {
+            if (checkedCount > 0) parentEl.checked = true;
+            parentEl.indeterminate = false;
+        } else {
+            parentEl.checked = (checkedCount === children.length);
+            parentEl.indeterminate = (checkedCount > 0 && checkedCount < children.length);
+        }
+    }
+    syncGroupMasterState(groupKey);
+}
+
 function toggleGroupPermissions(groupKey, checked) {
     document.querySelectorAll('.perm-item-cb[data-group="' + groupKey + '"]').forEach(function(cb) {
         cb.checked = checked;
+        cb.indeterminate = false;
     });
     syncGroupMasterState(groupKey);
 }
@@ -465,13 +594,23 @@ function syncGroupMasterState(groupKey) {
 }
 
 function toggleAllPermissions(checked) {
-    document.querySelectorAll('.perm-item-cb').forEach(function(cb) { cb.checked = checked; });
+    document.querySelectorAll('.perm-item-cb').forEach(function(cb) {
+        cb.checked = checked;
+        cb.indeterminate = false;
+    });
     document.querySelectorAll('.group-master-cb').forEach(function(m) {
         syncGroupMasterState(m.getAttribute('data-group'));
     });
 }
 
 document.addEventListener('DOMContentLoaded', function() {
+    document.querySelectorAll('.perm-parent-cb').forEach(function(p) {
+        var pk = p.getAttribute('data-perm-key');
+        var gk = p.getAttribute('data-group');
+        if (p.getAttribute('data-requires-parent') === '0') {
+            onChildPermChange(gk, pk);
+        }
+    });
     document.querySelectorAll('.group-master-cb').forEach(function(m) {
         syncGroupMasterState(m.getAttribute('data-group'));
     });

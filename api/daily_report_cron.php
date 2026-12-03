@@ -5,6 +5,7 @@
  */
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/services/DailyReportService.php';
 
 $isCli = (PHP_SAPI === 'cli');
@@ -12,7 +13,9 @@ $isCli = (PHP_SAPI === 'cli');
 if (!$isCli) {
     header('Content-Type: application/json; charset=utf-8');
     $providedKey = trim((string)($_GET['key'] ?? $_POST['key'] ?? $_SERVER['HTTP_X_API_KEY'] ?? ''));
-    if ($providedKey === '' || !hash_equals(API_SECRET_KEY, $providedKey)) {
+    $hasValidKey = ($providedKey !== '' && hash_equals(API_SECRET_KEY, $providedKey));
+    $hasSession = function_exists('is_logged_in') && is_logged_in();
+    if (!$hasValidKey && !$hasSession) {
         http_response_code(403);
         echo json_encode(['success' => false, 'error' => 'Unauthorized cron key']);
         exit;

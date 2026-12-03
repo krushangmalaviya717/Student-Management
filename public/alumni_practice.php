@@ -135,9 +135,19 @@ $bookings = $stmt->fetchAll();
 
 // Existing students list for optional linking (completed students first)
 $dbStudents = $pdo->query("
-    SELECT id, name, student_mobile, registration_no, status, course_status
+    SELECT id, name, student_mobile, registration_no, status, course_status, final_expiry_date
     FROM students
-    ORDER BY (status = 'course_completed' OR course_status = 'completed') DESC, name ASC
+    WHERE (
+        status = 'course_completed'
+        OR course_status = 'completed'
+        OR (
+            status IN ('active', 'extended')
+            AND is_paused = 0
+            AND final_expiry_date IS NOT NULL
+            AND final_expiry_date < CURDATE()
+        )
+    )
+    ORDER BY name ASC
 ")->fetchAll();
 
 $statusBadgeMap = [
@@ -269,6 +279,9 @@ require_once __DIR__ . '/../includes/layout_header.php';
     <div class="action-group">
         <?php if (has_permission('settings.manage')): ?>
             <a href="<?= url('public/settings.php?tab=fees') ?>" class="btn btn-secondary btn-sm">Configure Rates</a>
+        <?php endif; ?>
+        <?php if (has_permission('students.create')): ?>
+            <a href="<?= url('public/student_register.php?old_rejoin=1') ?>" class="btn btn-secondary btn-sm">Re-Join 45-Day Course (₹500 Off)</a>
         <?php endif; ?>
         <button type="button" class="btn" onclick="openAddAlumniModal()">+ Add Old Student (Extra Days)</button>
     </div>

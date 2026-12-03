@@ -4,14 +4,23 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/extension_engine.php';
 require_once __DIR__ . '/../includes/services/WhatsAppService.php';
 require_once __DIR__ . '/../includes/services/StudentService.php';
-require_permission('settings.manage');
+$allSettingsTabs = ['form_fields', 'branding', 'fees', 'course', 'numbering', 'whatsapp'];
+$accessibleTabs = [];
+foreach ($allSettingsTabs as $t) {
+    if (has_permission('settings.manage') || has_permission('settings.' . $t)) {
+        $accessibleTabs[] = $t;
+    }
+}
+if (empty($accessibleTabs)) {
+    render_forbidden_page('settings.manage');
+}
 
 $pdo = db();
 $error = null;
-$allowedTabs = ['form_fields', 'branding', 'fees', 'course', 'numbering', 'whatsapp'];
-$activeTab = $_GET['tab'] ?? 'form_fields';
+$allowedTabs = $accessibleTabs;
+$activeTab = $_GET['tab'] ?? $accessibleTabs[0];
 if (!in_array($activeTab, $allowedTabs, true)) {
-    $activeTab = 'form_fields';
+    $activeTab = $accessibleTabs[0];
 }
 
 // Ensure settings catalog is initialized
@@ -19,13 +28,14 @@ load_all_settings();
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
-    $postTab = $_POST['active_tab'] ?? $activeTab;
+    $postTab = $_POST['active_tab'] ?? '';
     if (!in_array($postTab, $allowedTabs, true)) {
-        $postTab = 'form_fields';
+        $error = 'You do not have permission to modify this Settings section.';
+    } else {
+        $activeTab = $postTab;
     }
-    $activeTab = $postTab;
 
-    try {
+    if (!$error) try {
         $action = $_POST['action'] ?? '';
         $uid = (int)current_user()['id'];
 
@@ -303,24 +313,36 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
 <!-- Tab Navigation -->
 <div class="settings-tabs" role="tablist">
+    <?php if (in_array('form_fields', $accessibleTabs, true)): ?>
     <button type="button" class="settings-tab-btn <?= $activeTab === 'form_fields' ? 'active' : '' ?>" data-tab="form_fields" onclick="switchSettingsTab('form_fields')">
         📋 Form Fields Customizer
     </button>
+    <?php endif; ?>
+    <?php if (in_array('branding', $accessibleTabs, true)): ?>
     <button type="button" class="settings-tab-btn <?= $activeTab === 'branding' ? 'active' : '' ?>" data-tab="branding" onclick="switchSettingsTab('branding')">
         🏫 Institute &amp; Print Rules
     </button>
+    <?php endif; ?>
+    <?php if (in_array('fees', $accessibleTabs, true)): ?>
     <button type="button" class="settings-tab-btn <?= $activeTab === 'fees' ? 'active' : '' ?>" data-tab="fees" onclick="switchSettingsTab('fees')">
         💰 Fees &amp; Extension Rate
     </button>
+    <?php endif; ?>
+    <?php if (in_array('course', $accessibleTabs, true)): ?>
     <button type="button" class="settings-tab-btn <?= $activeTab === 'course' ? 'active' : '' ?>" data-tab="course" onclick="switchSettingsTab('course')">
         📅 Course &amp; Batches
     </button>
+    <?php endif; ?>
+    <?php if (in_array('numbering', $accessibleTabs, true)): ?>
     <button type="button" class="settings-tab-btn <?= $activeTab === 'numbering' ? 'active' : '' ?>" data-tab="numbering" onclick="switchSettingsTab('numbering')">
         🔢 Document Prefixes
     </button>
+    <?php endif; ?>
+    <?php if (in_array('whatsapp', $accessibleTabs, true)): ?>
     <button type="button" class="settings-tab-btn <?= $activeTab === 'whatsapp' ? 'active' : '' ?>" data-tab="whatsapp" onclick="switchSettingsTab('whatsapp')">
         💬 WhatsApp &amp; OTP
     </button>
+    <?php endif; ?>
 </div>
 
 <!-- ==================== TAB 1: FORM FIELDS CUSTOMIZER ==================== -->
@@ -723,6 +745,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
 </div>
 
 <!-- ==================== TAB 6: WHATSAPP META CLOUD API & OTP ==================== -->
+<?php if (in_array('whatsapp', $accessibleTabs, true)): ?>
 <div class="settings-tab-pane <?= $activeTab === 'whatsapp' ? 'active' : '' ?>" id="tab-whatsapp">
     <div class="card">
         <div class="card-header-bar">
@@ -772,6 +795,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
         </form>
     </div>
 </div>
+<?php endif; ?>
 
 <script>
 function switchSettingsTab(tabId) {

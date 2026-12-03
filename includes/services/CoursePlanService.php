@@ -52,6 +52,11 @@ class CoursePlanService
                 $pdo->exec("ALTER TABLE students " . implode(', ', $alterParts));
             }
 
+            $payCols = $pdo->query("SHOW COLUMNS FROM payments")->fetchAll(PDO::FETCH_COLUMN);
+            if (!in_array('course_cycle', $payCols, true)) {
+                $pdo->exec("ALTER TABLE payments ADD COLUMN course_cycle INT UNSIGNED NOT NULL DEFAULT 1 AFTER student_id");
+            }
+
             $pdo->exec("
                 CREATE TABLE IF NOT EXISTS student_course_enrollments (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -185,7 +190,7 @@ class CoursePlanService
                 CREATE TABLE IF NOT EXISTS student_batch_mode_logs (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
                     student_id INT UNSIGNED NOT NULL,
-                    action_type ENUM('switch_to_double','switch_to_single','extra_batch_day','assign_secondary') NOT NULL,
+                    action_type ENUM('switch_to_double','switch_to_single','extra_batch_day','assign_secondary','missed_batch_credit') NOT NULL,
                     effective_date DATE NOT NULL,
                     batches_remaining INT NOT NULL,
                     old_expiry_date DATE DEFAULT NULL,
@@ -198,6 +203,10 @@ class CoursePlanService
                     INDEX idx_sbml_student (student_id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             ");
+            $sbmlCol = $pdo->query("SHOW COLUMNS FROM student_batch_mode_logs LIKE 'action_type'")->fetch(PDO::FETCH_ASSOC);
+            if ($sbmlCol && isset($sbmlCol['Type']) && strpos((string)$sbmlCol['Type'], 'missed_batch_credit') === false) {
+                $pdo->exec("ALTER TABLE student_batch_mode_logs MODIFY COLUMN action_type ENUM('switch_to_double','switch_to_single','extra_batch_day','assign_secondary','missed_batch_credit') NOT NULL");
+            }
         } catch (Throwable $e) {
             // Safe fallback if already migrated
         }
@@ -500,6 +509,17 @@ class CoursePlanService
             if (!$student) {
                 throw new RuntimeException('Selected student record not found.');
             }
+            $isCompleted = ($student['status'] ?? '') === 'course_completed'
+                || ($student['course_status'] ?? '') === 'completed'
+                || (
+                    in_array($student['status'] ?? '', ['active', 'extended'], true)
+                    && empty($student['is_paused'])
+                    && !empty($student['final_expiry_date'])
+                    && $student['final_expiry_date'] < date('Y-m-d')
+                );
+            if (!$isCompleted) {
+                throw new RuntimeException('Only students who have completed their course and exited can be added to Alumni Practice.');
+            }
             if ($studentName === '') {
                 $studentName = (string)$student['name'];
             }
@@ -512,6 +532,47 @@ class CoursePlanService
             }
             if ($studentMobile === '') {
                 throw new RuntimeException('Student Mobile Number is required.');
+            }
+
+            // Link to existing Course Completed student by mobile, or auto-create in students (Course Completed)
+            $cleanMob = preg_replace('/\D/', '', $studentMobile);
+            $last10 = strlen($cleanMob) >= 10 ? substr($cleanMob, -10) : $cleanMob;
+            if ($last10 !== '') {
+                $findStmt = $pdo->prepare("
+                    SELECT id, status, course_status
+                    FROM students
+                    WHERE REPLACE(REPLACE(REPLACE(student_mobile, ' ', ''), '-', ''), '+91', '') = ?
+                      AND is_temporary = 0
+                    ORDER BY id DESC LIMIT 1
+                ");
+                $findStmt->execute([$last10]);
+                $existing = $findStmt->fetch(PDO::FETCH_ASSOC);
+                if ($existing && ($existing['status'] === 'course_completed' || $existing['course_status'] === 'completed')) {
+                    $studentId = (int)$existing['id'];
+                }
+            }
+
+            if (!$studentId) {
+                $formNo = generate_form_no();
+                $insStudent = $pdo->prepare("
+                    INSERT INTO students
+                        (form_no, form_submit_date, form_status, confirmed_at,
+                         name, student_mobile, address,
+                         course_duration_days, course_total_batches,
+                         course_status, status, is_imported, created_by, created_at)
+                    VALUES
+                        (?, NOW(), 'confirmed', NOW(),
+                         ?, ?, 'Old Student',
+                         45, 39,
+                         'completed', 'course_completed', 1, ?, NOW())
+                ");
+                $insStudent->execute([$formNo, $studentName, $studentMobile, $actorId]);
+                $studentId = (int)$pdo->lastInsertId();
+                log_audit('student', $studentId, 'create_old_alumni_student', null, [
+                    'form_no' => $formNo,
+                    'name' => $studentName,
+                    'student_mobile' => $studentMobile,
+                ]);
             }
         }
 
@@ -826,17 +887,16 @@ class CoursePlanService
     }
 
     /**
-     * Re-enroll a completed (alumni) student into a brand new full course (30 or 45 days).
-     * Archives the completed course into student_course_enrollments and resets the student
-     * into the new course cycle while preserving all historical payments and records.
+     * Re-enroll a completed (alumni) student into a brand new full course (30 or 45 days)
+     * following the full new-student flow: Form Fee (₹500 compulsory) -> Waiting List -> Confirm Joining.
+     * Archives the completed course into student_course_enrollments and applies Old Student Discount if enabled.
      */
     public static function reEnrollStudentCourse(
         int $studentId,
         int $courseDays,
-        bool $isDoubleBatch,
-        int $primaryBatchId,
-        ?int $secondaryBatchId,
-        string $entryDate,
+        ?int $preferredBatchId,
+        bool $anyBatch,
+        bool $applyDiscount,
         int $actorId,
         ?string $notes = null
     ): int {
@@ -849,11 +909,27 @@ class CoursePlanService
         if ($student['status'] !== 'course_completed' && $student['course_status'] !== 'completed') {
             throw new RuntimeException('Course Re-Enrollment is only available after the current course is completed.');
         }
-        if ($isDoubleBatch && (!$secondaryBatchId || $secondaryBatchId === $primaryBatchId)) {
-            throw new InvalidArgumentException('For Double Batch, please select two different batches.');
+        if (!$anyBatch && !$preferredBatchId) {
+            throw new InvalidArgumentException('Please select a Preferred Batch or tick "Any Batch".');
         }
 
         $plan = self::getPlan($courseDays);
+        $snapFormFee = $plan['form_fee'];
+        $snapJoiningFee = $plan['joining_fee'];
+        $snapSecondPayment = $plan['second_payment'];
+        $rejoinDiscount = 0.0;
+        if ($applyDiscount) {
+            $rejoinDiscount = max(0.0, (float)get_setting('old_student_rejoin_discount', 500));
+            $remDisc = min($rejoinDiscount, $snapJoiningFee + $snapSecondPayment);
+            $fromJoin = min($remDisc, $snapJoiningFee);
+            $snapJoiningFee -= $fromJoin;
+            $remDisc -= $fromJoin;
+            if ($remDisc > 0) {
+                $snapSecondPayment = max(0.0, $snapSecondPayment - $remDisc);
+            }
+        }
+        $snapTotalFee = $snapFormFee + $snapJoiningFee + $snapSecondPayment;
+
         $oldCycle = max(1, (int)($student['course_cycle'] ?? 1));
         $newCycle = $oldCycle + 1;
 
@@ -890,23 +966,26 @@ class CoursePlanService
                 ]);
             }
 
-            // 2. Calculate new base expiry & snapshot new fee plan
-            $baseExpiry = self::calculateBaseExpiry($entryDate, $plan['days'], $isDoubleBatch, $plan['total_batches']);
-
+            // 2. Reset student into new-student flow (Form Fee -> Waiting List -> Confirm Joining)
             $pdo->prepare("
                 UPDATE students SET
                     course_cycle = ?,
                     course_duration_days = ?,
                     course_total_batches = ?,
-                    is_double_batch = ?,
+                    is_double_batch = 0,
                     preferred_batch_id = ?,
-                    joined_batch_id = ?,
-                    secondary_batch_id = ?,
-                    entry_date = ?,
-                    base_expiry_date = ?,
-                    final_expiry_date = ?,
-                    course_status = 'active',
-                    status = 'active',
+                    any_batch = ?,
+                    joined_batch_id = NULL,
+                    secondary_batch_id = NULL,
+                    secondary_any_batch = 0,
+                    entry_date = NULL,
+                    base_expiry_date = NULL,
+                    final_expiry_date = NULL,
+                    expected_joining_date = NULL,
+                    form_status = 'draft',
+                    confirmed_at = NULL,
+                    course_status = 'not_started',
+                    status = 'draft',
                     is_paused = 0,
                     paused_at = NULL,
                     paused_remaining_days = 0,
@@ -921,40 +1000,22 @@ class CoursePlanService
                 $newCycle,
                 $plan['days'],
                 $plan['total_batches'],
-                $isDoubleBatch ? 1 : 0,
-                $primaryBatchId,
-                $primaryBatchId,
-                $isDoubleBatch ? $secondaryBatchId : null,
-                $entryDate,
-                $baseExpiry,
-                $baseExpiry,
-                $plan['form_fee'],
-                $plan['joining_fee'],
-                $plan['second_payment'],
-                $plan['total_fee'],
+                $anyBatch ? null : $preferredBatchId,
+                $anyBatch ? 1 : 0,
+                $snapFormFee,
+                $snapJoiningFee,
+                $snapSecondPayment,
+                $snapTotalFee,
                 $studentId,
-            ]);
-
-            // 3. Log batch history & enrollment record for new cycle
-            $pdo->prepare("
-                INSERT INTO student_batch_history (student_id, old_batch_id, new_batch_id, reason, changed_by)
-                VALUES (?, ?, ?, ?, ?)
-            ")->execute([
-                $studentId,
-                $student['joined_batch_id'] ?: null,
-                $primaryBatchId,
-                "Re-enrolled Full Course Cycle #{$newCycle} ({$plan['days']} Days)" . ($isDoubleBatch ? ' [Double Batch]' : ''),
-                $actorId,
             ]);
 
             log_audit('student', $studentId, 'course_re_enroll', null, [
                 'cycle' => $newCycle,
                 'course_days' => $plan['days'],
-                'double_batch' => $isDoubleBatch,
-                'primary_batch_id' => $primaryBatchId,
-                'secondary_batch_id' => $secondaryBatchId,
-                'entry_date' => $entryDate,
-                'base_expiry' => $baseExpiry,
+                'preferred_batch_id' => $anyBatch ? null : $preferredBatchId,
+                'any_batch' => $anyBatch ? 1 : 0,
+                'discount_applied' => $rejoinDiscount,
+                'total_course_fee' => $snapTotalFee,
                 'notes' => $notes,
             ]);
 
@@ -1026,7 +1087,30 @@ class CoursePlanService
     }
 
     /**
-     * Estimate remaining batches for a student as of $asOfDate (defaults to today).
+     * Get the latest daily batch end_time ('HH:MM:SS') for a student based on primary (and secondary if double).
+     */
+    public static function getStudentDailyBatchEndTime(array $student): ?string
+    {
+        $ids = [];
+        if (!empty($student['joined_batch_id'])) {
+            $ids[] = (int)$student['joined_batch_id'];
+        }
+        if (!empty($student['is_double_batch']) && !empty($student['secondary_batch_id'])) {
+            $ids[] = (int)$student['secondary_batch_id'];
+        }
+        $ids = array_values(array_unique(array_filter($ids)));
+        if (!$ids) {
+            return null;
+        }
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $stmt = db()->prepare("SELECT MAX(end_time) FROM batches WHERE id IN ($placeholders)");
+        $stmt->execute($ids);
+        $endTime = $stmt->fetchColumn();
+        return $endTime ? (string)$endTime : null;
+    }
+
+    /**
+     * Estimate remaining batches for a student as of $asOfDate (defaults to today, or tomorrow if today's batch has ended).
      * All calculations are batch-wise (Sundays excluded).
      */
     public static function getRemainingBatchesEstimate(array $student, ?string $asOfDate = null): array
@@ -1035,6 +1119,16 @@ class CoursePlanService
         $totalBatches = max(1, (int)($student['course_total_batches'] ?? 39));
         $isDouble = !empty($student['is_double_batch']);
         $expiry = $student['final_expiry_date'] ?: $student['base_expiry_date'];
+
+        if ($asOfDate === null && $expiry && !empty($student['entry_date'])) {
+            $today = date('Y-m-d');
+            if ($today >= $student['entry_date'] && $today <= $expiry) {
+                $batchEnd = self::getStudentDailyBatchEndTime($student);
+                if ($batchEnd !== null && date('H:i:s') >= $batchEnd) {
+                    $asOf = date('Y-m-d', strtotime($today . ' +1 day'));
+                }
+            }
+        }
 
         if (!empty($student['is_paused']) || ($student['status'] ?? '') === 'paused') {
             $banked = (int)($student['paused_remaining_batches'] ?? 0);
@@ -1067,7 +1161,7 @@ class CoursePlanService
                 try {
                     $stmt = db()->prepare(
                         "SELECT batches_remaining FROM student_batch_mode_logs
-                         WHERE student_id = ? AND action_type IN ('switch_to_double', 'switch_to_single')
+                         WHERE student_id = ? AND action_type IN ('switch_to_double', 'switch_to_single', 'missed_batch_credit')
                          ORDER BY id DESC LIMIT 1"
                     );
                     $stmt->execute([(int)$student['id']]);
@@ -1112,7 +1206,8 @@ class CoursePlanService
         string $effectiveDate,
         int $remainingBatches,
         int $actorId,
-        ?string $notes = null
+        ?string $notes = null,
+        bool $allowManualRemaining = false
     ): array {
         self::ensureSchema();
         require_once __DIR__ . '/../course_engine.php';
@@ -1126,7 +1221,58 @@ class CoursePlanService
         if (!in_array($student['status'], ['active', 'extended', 'joining_confirmed'], true) && strpos($student['status'], 'waiting') !== 0) {
             throw new RuntimeException('Batch mode can only be changed for waiting or active students.');
         }
-        $remainingBatches = max(1, $remainingBatches);
+
+        $effDt = DateTime::createFromFormat('Y-m-d', $effectiveDate);
+        if (!$effDt || $effDt->format('Y-m-d') !== $effectiveDate) {
+            throw new InvalidArgumentException('Please enter a valid Effective From Date.');
+        }
+        if ((int)$effDt->format('w') === 0) {
+            throw new InvalidArgumentException('Effective From Date cannot be a Sunday (institute holiday). Please select a working day.');
+        }
+        if (!empty($student['entry_date']) && $effectiveDate < $student['entry_date']) {
+            throw new InvalidArgumentException('Effective From Date cannot be earlier than Entry Date (' . $student['entry_date'] . ').');
+        }
+        $todayStr = date('Y-m-d');
+        if (!$allowManualRemaining && $effectiveDate < $todayStr) {
+            throw new InvalidArgumentException('Effective From Date cannot be in the past. Select today or a future working day.');
+        }
+
+        if (!$allowManualRemaining && $toDouble && $effectiveDate === $todayStr) {
+            $nowTime = date('H:i:s');
+            if (!$secondaryAnyBatch && $secondaryBatchId) {
+                $bStmt = $pdo->prepare("SELECT name, end_time FROM batches WHERE id = ?");
+                $bStmt->execute([$secondaryBatchId]);
+                $bRow = $bStmt->fetch(PDO::FETCH_ASSOC);
+                if ($bRow && !empty($bRow['end_time']) && $nowTime >= $bRow['end_time']) {
+                    throw new RuntimeException("Selected 2nd Batch ({$bRow['name']}) has already ended for today. Double Batch cannot start today — please choose tomorrow or the next working day.");
+                }
+            } elseif ($secondaryAnyBatch) {
+                $maxEndStmt = $pdo->prepare("SELECT MAX(end_time) FROM batches WHERE is_active = 1 AND id != ?");
+                $maxEndStmt->execute([(int)($student['joined_batch_id'] ?? 0)]);
+                $maxEnd = $maxEndStmt->fetchColumn();
+                if ($maxEnd && $nowTime >= $maxEnd) {
+                    throw new RuntimeException("All batches have already ended for today. Double Batch cannot start today — please choose tomorrow or the next working day.");
+                }
+            }
+        }
+
+        $oldSecondaryId = !empty($student['secondary_batch_id']) ? (int)$student['secondary_batch_id'] : null;
+        $oldExpiry = $student['final_expiry_date'];
+        $totalBatches = max(1, (int)($student['course_total_batches'] ?? 39));
+
+        if (!empty($student['entry_date']) && $oldExpiry) {
+            if (!$allowManualRemaining) {
+                $est = self::getRemainingBatchesEstimate($student, $effectiveDate);
+                $remainingBatches = (int)$est['remaining_batches'];
+                if ($remainingBatches <= 0) {
+                    throw new RuntimeException("No remaining batches as of {$effectiveDate} (Current Last Class Day is {$oldExpiry}). Use Extension or Edit if you need to adjust dates.");
+                }
+            } else {
+                $remainingBatches = max(1, min($totalBatches, $remainingBatches));
+            }
+        } else {
+            $remainingBatches = max(1, min($totalBatches, $remainingBatches));
+        }
 
         if ($toDouble && !$secondaryAnyBatch) {
             if (!$secondaryBatchId) {
@@ -1143,8 +1289,6 @@ class CoursePlanService
             }
         }
 
-        $oldSecondaryId = !empty($student['secondary_batch_id']) ? (int)$student['secondary_batch_id'] : null;
-        $oldExpiry = $student['final_expiry_date'];
         $newExpiry = $oldExpiry;
 
         // Recalculate expiry if student has already started course
@@ -1229,6 +1373,185 @@ class CoursePlanService
     }
 
     /**
+     * Change only the 2nd Daily Batch slot for a student already in Double Batch mode.
+     * Never alters final_expiry_date or remaining batches.
+     */
+    public static function changeSecondaryBatch(
+        int $studentId,
+        ?int $secondaryBatchId,
+        bool $secondaryAnyBatch,
+        int $actorId,
+        ?string $notes = null
+    ): array {
+        self::ensureSchema();
+        require_once __DIR__ . '/../course_engine.php';
+        require_once __DIR__ . '/../queue_engine.php';
+
+        $pdo = db();
+        $student = get_student($studentId);
+        if (!$student) {
+            throw new RuntimeException('Student not found.');
+        }
+        if (empty($student['is_double_batch'])) {
+            throw new RuntimeException('Student is not in Double Batch mode. Use "Switch to Double Batch" instead.');
+        }
+        if (!in_array($student['status'], ['active', 'extended', 'joining_confirmed'], true) && strpos($student['status'], 'waiting') !== 0) {
+            throw new RuntimeException('2nd Batch can only be changed for waiting or active students.');
+        }
+
+        if (!$secondaryAnyBatch) {
+            if (!$secondaryBatchId) {
+                throw new InvalidArgumentException('Please select a 2nd Batch OR tick "Any Available Batch".');
+            }
+            if ((int)$student['joined_batch_id'] === $secondaryBatchId) {
+                throw new InvalidArgumentException('2nd Batch cannot be the same as the Primary Batch.');
+            }
+            if (!empty($student['joined_batch_id'])) {
+                $cap = get_batch_capacity($secondaryBatchId);
+                if ((int)$student['secondary_batch_id'] !== $secondaryBatchId && count_active_students_in_batch($secondaryBatchId) >= $cap) {
+                    throw new RuntimeException("Selected 2nd Batch is currently full ({$cap}/{$cap}). Choose another batch or select 'Any Available Batch'.");
+                }
+            }
+        }
+
+        $oldSecondaryId = !empty($student['secondary_batch_id']) ? (int)$student['secondary_batch_id'] : null;
+        $newSecId = $secondaryAnyBatch ? null : $secondaryBatchId;
+        $newSecAny = $secondaryAnyBatch ? 1 : 0;
+
+        if ($oldSecondaryId === $newSecId && (int)($student['secondary_any_batch'] ?? 0) === $newSecAny) {
+            throw new InvalidArgumentException('Selected 2nd Batch is already assigned to this student.');
+        }
+
+        $est = self::getRemainingBatchesEstimate($student);
+        $remBatches = (int)$est['remaining_batches'];
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare("
+                UPDATE students SET
+                    secondary_batch_id = ?,
+                    secondary_any_batch = ?,
+                    updated_at = NOW()
+                WHERE id = ?
+            ")->execute([$newSecId, $newSecAny, $studentId]);
+
+            $pdo->prepare("
+                INSERT INTO student_batch_mode_logs
+                    (student_id, action_type, effective_date, batches_remaining, old_expiry_date, new_expiry_date, secondary_batch_id, notes, created_by)
+                VALUES (?, 'assign_secondary', CURDATE(), ?, ?, ?, ?, ?, ?)
+            ")->execute([
+                $studentId,
+                $remBatches,
+                $student['final_expiry_date'],
+                $student['final_expiry_date'],
+                $newSecId,
+                $notes ?: ($newSecAny ? 'Changed 2nd Batch to Any Available' : 'Changed 2nd Batch slot (expiry unchanged)'),
+                $actorId,
+            ]);
+
+            log_audit('student', $studentId, 'change_secondary_batch', [
+                'secondary_batch_id' => $oldSecondaryId,
+                'secondary_any_batch' => (int)($student['secondary_any_batch'] ?? 0),
+            ], [
+                'secondary_batch_id' => $newSecId,
+                'secondary_any_batch' => $newSecAny,
+                'notes' => $notes,
+            ]);
+
+            $pdo->commit();
+
+            if ($oldSecondaryId && $oldSecondaryId !== $newSecId) {
+                recalculate_expected_joining_dates($oldSecondaryId);
+            }
+            if ($newSecId) {
+                recalculate_expected_joining_dates($newSecId);
+            }
+
+            return ['old_secondary_id' => $oldSecondaryId, 'new_secondary_id' => $newSecId];
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /**
+     * Transfer a student's Primary Batch (e.g. temporarily in 10-12, moving to 3-5 when a seat opens).
+     * Never alters final_expiry_date or remaining batches.
+     */
+    public static function changePrimaryBatch(
+        int $studentId,
+        int $newBatchId,
+        int $actorId,
+        ?string $notes = null
+    ): array {
+        self::ensureSchema();
+        require_once __DIR__ . '/../course_engine.php';
+        require_once __DIR__ . '/../queue_engine.php';
+
+        $pdo = db();
+        $student = get_student($studentId);
+        if (!$student) {
+            throw new RuntimeException('Student not found.');
+        }
+        if (!in_array($student['status'], ['active', 'extended', 'joining_confirmed'], true)) {
+            throw new RuntimeException('Primary batch can only be changed for active or joining-confirmed students.');
+        }
+        if ($newBatchId <= 0) {
+            throw new InvalidArgumentException('Please select a valid Primary Batch.');
+        }
+
+        $oldBatchId = !empty($student['joined_batch_id']) ? (int)$student['joined_batch_id'] : null;
+        if ($oldBatchId === $newBatchId) {
+            throw new InvalidArgumentException('Student is already in the selected Primary Batch.');
+        }
+        if (!empty($student['is_double_batch']) && !empty($student['secondary_batch_id']) && (int)$student['secondary_batch_id'] === $newBatchId) {
+            throw new InvalidArgumentException('Primary Batch cannot be the same as the 2nd Batch.');
+        }
+
+        $cap = get_batch_capacity($newBatchId);
+        $activeInNew = count_active_students_in_batch($newBatchId);
+        if ($activeInNew >= $cap) {
+            throw new RuntimeException("Selected batch is currently full ({$activeInNew}/{$cap}). Choose another batch.");
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare("UPDATE students SET joined_batch_id = ?, updated_at = NOW() WHERE id = ?")
+                ->execute([$newBatchId, $studentId]);
+
+            $pdo->prepare("
+                INSERT INTO student_batch_history (student_id, old_batch_id, new_batch_id, reason, changed_by)
+                VALUES (?, ?, ?, ?, ?)
+            ")->execute([
+                $studentId,
+                $oldBatchId,
+                $newBatchId,
+                $notes ?: 'Primary batch transferred',
+                $actorId,
+            ]);
+
+            log_audit('student', $studentId, 'change_primary_batch', [
+                'joined_batch_id' => $oldBatchId,
+            ], [
+                'joined_batch_id' => $newBatchId,
+                'notes' => $notes,
+            ]);
+
+            $pdo->commit();
+
+            if ($oldBatchId) {
+                recalculate_expected_joining_dates($oldBatchId);
+            }
+            recalculate_expected_joining_dates($newBatchId);
+
+            return ['old_batch_id' => $oldBatchId, 'new_batch_id' => $newBatchId];
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /**
      * Log ad-hoc extra batch session(s) for a Single-Batch student who occasionally
      * attends an extra batch on a given day without permanently switching to Double Batch.
      */
@@ -1278,6 +1601,79 @@ class CoursePlanService
 
             $pdo->commit();
             return ['old_expiry' => $oldExpiry, 'new_expiry' => $newExpiry, 'remaining_batches' => $newRem];
+        } catch (Throwable $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /**
+     * Credit back missed batch(es) for a Double-Batch student who informed beforehand
+     * and attended only 1 batch on a day (so +1 batch is added back to remaining).
+     */
+    public static function creditMissedDoubleBatch(int $studentId, int $missedBatchesCount, int $actorId, ?string $notes = null): array
+    {
+        self::ensureSchema();
+        require_once __DIR__ . '/../course_engine.php';
+
+        $pdo = db();
+        $student = get_student($studentId);
+        if (!$student) {
+            throw new RuntimeException('Student not found.');
+        }
+        if (empty($student['is_double_batch'])) {
+            throw new RuntimeException('This action is only for Double Batch students.');
+        }
+        if (empty($student['final_expiry_date'])) {
+            throw new RuntimeException('Student has no active course expiry date to adjust.');
+        }
+        $missedBatchesCount = max(1, min(10, $missedBatchesCount));
+
+        $oldExpiry = $student['final_expiry_date'];
+        $est = self::getRemainingBatchesEstimate($student);
+        $oldRem = max(0, (int)$est['remaining_batches']);
+        $newRem = $oldRem + $missedBatchesCount;
+
+        $oldDays = self::getDoubleBatchBreakdown(max(1, $oldRem))['total_working_days'];
+        $newDays = self::getDoubleBatchBreakdown(max(1, $newRem))['total_working_days'];
+        $extraWorkingDays = max(0, $newDays - ($oldRem > 0 ? $oldDays : 0));
+
+        $newExpiry = $oldExpiry;
+        if ($extraWorkingDays > 0) {
+            $nextDay = (new DateTime($oldExpiry))->modify('+1 day')->format('Y-m-d');
+            $newExpiry = self::addWorkingDays($nextDay, $extraWorkingDays);
+        }
+
+        $pdo->beginTransaction();
+        try {
+            if ($newExpiry !== $oldExpiry) {
+                $pdo->prepare("UPDATE students SET final_expiry_date = ?, updated_at = NOW() WHERE id = ?")
+                    ->execute([$newExpiry, $studentId]);
+            }
+
+            $pdo->prepare("
+                INSERT INTO student_batch_mode_logs
+                    (student_id, action_type, effective_date, batches_remaining, old_expiry_date, new_expiry_date, secondary_batch_id, notes, created_by)
+                VALUES (?, 'missed_batch_credit', CURDATE(), ?, ?, ?, ?, ?, ?)
+            ")->execute([
+                $studentId,
+                $newRem,
+                $oldExpiry,
+                $newExpiry,
+                !empty($student['secondary_batch_id']) ? (int)$student['secondary_batch_id'] : null,
+                $notes ?: "Attended Single Batch (credited +{$missedBatchesCount} batch back)",
+                $actorId,
+            ]);
+
+            log_audit('student', $studentId, 'missed_batch_credit', ['final_expiry_date' => $oldExpiry, 'remaining_batches' => $oldRem], [
+                'credited_batches' => $missedBatchesCount,
+                'remaining_batches' => $newRem,
+                'final_expiry_date' => $newExpiry,
+                'notes' => $notes,
+            ]);
+
+            $pdo->commit();
+            return ['old_expiry' => $oldExpiry, 'new_expiry' => $newExpiry, 'remaining_batches' => $newRem, 'extra_days' => $extraWorkingDays];
         } catch (Throwable $e) {
             $pdo->rollBack();
             throw $e;
