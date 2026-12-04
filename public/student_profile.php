@@ -33,7 +33,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', 'Call logged.');
         } elseif ($action === 'confirm_joining') {
             require_permission('students.confirm_joining');
-            confirm_joining($id, (int)$_POST['batch_id'], $_POST['entry_date'], current_user()['id']);
+            $allowPast = !empty($_POST['allow_past_entry']);
+            confirm_joining($id, (int)$_POST['batch_id'], $_POST['entry_date'], current_user()['id'], $allowPast);
             flash('success', 'Joining confirmed. Student is now Active.');
         } elseif ($action === 'add_extension') {
             require_permission('students.extend');
@@ -861,10 +862,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 $queuedBatchIds = array_map(static fn($q) => (int)$q['batch_id'], $queueRows);
                 $prefBatchId = (int)($student['preferred_batch_id'] ?? 0);
             ?>
-            <div class="section-title">Confirm Joining (Manual / Backdated Entry Supported)</div>
-            <p class="muted" style="font-size: 12px; margin: 0 0 10px;">
-                Jo student already join thai gaya hoy (jem ke past date ma), to direct past <strong>Entry Date</strong> select karine confirm kari shako cho — expiry e date thi j ganase.
-            </p>
+            <div class="section-title">Confirm Joining</div>
             <form method="post" class="row3">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="confirm_joining">
@@ -891,10 +889,16 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     </select>
                 </div>
                 <div>
-                    <label>Entry Date (Past Date Allowed)</label>
-                    <input type="date" name="entry_date" required value="<?= date('Y-m-d') ?>">
+                    <label>Entry Date</label>
+                    <input type="date" name="entry_date" id="cjEntryDate" min="<?= date('Y-m-d') ?>" required value="<?= date('Y-m-d') ?>">
                 </div>
                 <div class="form-actions"><button class="btn" type="submit">Confirm Joining</button></div>
+                <div class="col-full" style="margin-top: 2px;">
+                    <label class="checkbox-label" style="font-size: 12.5px; color: var(--text-muted);">
+                        <input type="checkbox" name="allow_past_entry" value="1" id="cjAllowPast" onchange="var inp=document.getElementById('cjEntryDate'); if(this.checked){inp.removeAttribute('min');}else{inp.setAttribute('min','<?= date('Y-m-d') ?>'); if(inp.value < '<?= date('Y-m-d') ?>'){inp.value='<?= date('Y-m-d') ?>';}}">
+                        <span>Manual / Backdated Entry (allow past Entry Date if forgot to add earlier)</span>
+                    </label>
+                </div>
             </form>
             <?php endif; ?>
 

@@ -23,8 +23,11 @@ function calculate_base_expiry(string $entryDate, int $courseDays = 45, bool $is
  * expiry, marks the seat occupied, and removes the student from every other
  * (Any-Batch) waiting queue. This is the "Confirm Joining" button action.
  */
-function confirm_joining(int $studentId, int $batchId, string $entryDate, int $userId): void
+function confirm_joining(int $studentId, int $batchId, string $entryDate, int $userId, bool $allowPastEntry = false): void
 {
+    if (!$allowPastEntry && $entryDate < date('Y-m-d')) {
+        throw new RuntimeException('Past Entry Date is not allowed unless "Manual / Backdated Entry" is ticked.');
+    }
     $pdo = db();
     $pdo->beginTransaction();
     try {
