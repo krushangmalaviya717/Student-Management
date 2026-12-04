@@ -6,6 +6,7 @@
 require_once __DIR__ . '/../../config/config.php';
 require_once __DIR__ . '/../functions.php';
 require_once __DIR__ . '/../auth.php';
+require_once __DIR__ . '/CoursePlanService.php';
 
 class BatchService
 {
@@ -38,6 +39,7 @@ class BatchService
      */
     public static function getActiveStudentCount(int $batchId): int
     {
+        CoursePlanService::autoCompleteExpiredStudents();
         $stmt = db()->prepare(
             "SELECT COUNT(*) FROM students 
              WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))

@@ -82,6 +82,15 @@
         }
         ?>
         <a href="<?= htmlspecialchars($homeHref, ENT_QUOTES, 'UTF-8') ?>" class="btn"><?= $homeLabel ?></a>
+        <?php if (isset($debugException) && $debugException instanceof Throwable && (($_SESSION['user']['role'] ?? '') === 'super_admin')): ?>
+            <details style="margin-top: 18px; text-align: left; background: #FFF1F2; border: 1px solid #FECDD3; border-radius: 6px; padding: 10px 12px; font-size: 12px; color: #881337;">
+                <summary style="cursor: pointer; font-weight: 600;">Technical Error Details (Super Admin Only)</summary>
+                <div style="margin-top: 8px; word-break: break-word;">
+                    <div><strong>Message:</strong> <?= htmlspecialchars($debugException->getMessage(), ENT_QUOTES, 'UTF-8') ?></div>
+                    <div style="margin-top: 4px;"><strong>File:</strong> <?= htmlspecialchars($debugException->getFile(), ENT_QUOTES, 'UTF-8') ?> (Line <?= (int)$debugException->getLine() ?>)</div>
+                </div>
+            </details>
+        <?php endif; ?>
     </div>
 </body>
 </html>

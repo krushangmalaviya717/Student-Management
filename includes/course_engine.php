@@ -260,7 +260,8 @@ function record_student_leave_note(int $studentId, string $note, int $userId): v
 /** Working days & batches completed / remaining / status, for progress bars and dashboards. */
 function get_course_progress(array $student): array
 {
-    if (empty($student['entry_date'])) {
+    $expiryStr = $student['final_expiry_date'] ?? $student['base_expiry_date'] ?? null;
+    if (empty($student['entry_date']) || empty($expiryStr)) {
         return [
             'status' => 'not_started',
             'days_completed' => null,
@@ -273,7 +274,6 @@ function get_course_progress(array $student): array
 
     $todayStr = date('Y-m-d');
     $entryStr = $student['entry_date'];
-    $expiryStr = $student['final_expiry_date'] ?? $student['base_expiry_date'];
 
     $batchEst = CoursePlanService::getRemainingBatchesEstimate($student);
 
@@ -323,6 +323,7 @@ function get_course_progress(array $student): array
 
 function get_student(int $id): ?array
 {
+    CoursePlanService::autoCompleteExpiredStudents();
     $stmt = db()->prepare("SELECT * FROM students WHERE id = ?");
     $stmt->execute([$id]);
     return $stmt->fetch() ?: null;
@@ -337,6 +338,7 @@ function get_batch_capacity(int $batchId): int
 
 function count_active_students_in_batch(int $batchId): int
 {
+    CoursePlanService::autoCompleteExpiredStudents();
     $stmt = db()->prepare(
         "SELECT COUNT(*) FROM students
          WHERE (joined_batch_id = ? OR (is_double_batch = 1 AND secondary_batch_id = ?))

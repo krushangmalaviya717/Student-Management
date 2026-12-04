@@ -70,7 +70,13 @@ if (APP_DEBUG) {
 
 // Global exception handler
 set_exception_handler(function (Throwable $e) {
-    error_log("[Application Exception] " . $e->getMessage() . " in " . $e->getFile() . ":" . $e->getLine());
+    $logLine = "[" . date('Y-m-d H:i:s') . "] [Application Exception] " . $e->getMessage() . " in " . $e->getFile() . ":" . $e->getLine();
+    error_log($logLine);
+    $logDir = __DIR__ . '/../logs';
+    if (!is_dir($logDir)) {
+        @mkdir($logDir, 0755, true);
+    }
+    @file_put_contents($logDir . '/error.log', $logLine . "\n" . $e->getTraceAsString() . "\n\n", FILE_APPEND);
 
     $isApi = str_contains($_SERVER['REQUEST_URI'] ?? '', '/api/');
     if ($isApi) {
@@ -86,6 +92,7 @@ set_exception_handler(function (Throwable $e) {
 
     if (!APP_DEBUG) {
         http_response_code(500);
+        $debugException = $e;
         include __DIR__ . '/../public/500.php';
         exit;
     }

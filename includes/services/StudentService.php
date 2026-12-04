@@ -63,6 +63,7 @@ class StudentService
      */
     public static function countStudents(array $filters = []): int
     {
+        CoursePlanService::autoCompleteExpiredStudents();
         $pdo = db();
         $params = [];
         $where = self::buildStudentFilterWhere($filters, $params);
@@ -76,6 +77,7 @@ class StudentService
      */
     public static function getStudents(array $filters = []): array
     {
+        CoursePlanService::autoCompleteExpiredStudents();
         $pdo = db();
         $limit = max(1, (int)($filters['limit'] ?? 200));
         $offset = max(0, (int)($filters['offset'] ?? 0));
@@ -104,6 +106,7 @@ class StudentService
      */
     public static function getStudentById(int $id): ?array
     {
+        CoursePlanService::autoCompleteExpiredStudents();
         $stmt = db()->prepare(
             "SELECT s.*, 
                     jb.name AS joined_batch_name, 
@@ -511,6 +514,7 @@ class StudentService
      */
     public static function getStudentMetrics(): array
     {
+        CoursePlanService::autoCompleteExpiredStudents();
         $pdo = db();
         $total = (int)$pdo->query("SELECT COUNT(*) FROM students")->fetchColumn();
         $active = (int)$pdo->query(

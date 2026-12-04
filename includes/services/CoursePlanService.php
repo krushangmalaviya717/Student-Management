@@ -14,6 +14,36 @@ require_once __DIR__ . '/../auth.php';
 class CoursePlanService
 {
     private static bool $migrated = false;
+    private static bool $autoCompleted = false;
+
+    /**
+     * Automatically mark active/extended students as course_completed once their final_expiry_date has passed.
+     * Runs at most once per HTTP request.
+     */
+    public static function autoCompleteExpiredStudents(): int
+    {
+        if (self::$autoCompleted) {
+            return 0;
+        }
+        self::$autoCompleted = true;
+        try {
+            $stmt = db()->prepare("
+                UPDATE students
+                SET status = 'course_completed',
+                    course_status = 'completed',
+                    updated_at = NOW()
+                WHERE status IN ('active', 'extended')
+                  AND is_paused = 0
+                  AND is_temporary = 0
+                  AND final_expiry_date IS NOT NULL
+                  AND final_expiry_date < CURDATE()
+            ");
+            $stmt->execute();
+            return $stmt->rowCount();
+        } catch (Throwable $e) {
+            return 0;
+        }
+    }
 
     /**
      * Idempotent schema safeguard for course plan, double batch, and alumni tables/columns.

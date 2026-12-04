@@ -92,21 +92,25 @@ function create_extension(
         if (!$student['final_expiry_date']) throw new RuntimeException('Student has no active course to extend.');
 
         $oldExpiry = $student['final_expiry_date'];
-        $calc = calculate_extension_line_items($oldExpiry, $extensionDays);
-        $nextDay = (new DateTime($oldExpiry))->modify('+1 day')->format('Y-m-d');
+        $today = date('Y-m-d');
+        $isAlreadyExpired = ($oldExpiry < $today);
+        $effectiveBaseDate = $isAlreadyExpired ? date('Y-m-d', strtotime($today . ' -1 day')) : $oldExpiry;
+
+        $calc = calculate_extension_line_items($effectiveBaseDate, $extensionDays);
+        $nextDay = $isAlreadyExpired ? $today : (new DateTime($oldExpiry))->modify('+1 day')->format('Y-m-d');
         $isDouble = !empty($student['is_double_batch']);
         $newRemBatches = null;
         if ($isDouble) {
             CoursePlanService::ensureSchema();
             $est = CoursePlanService::getRemainingBatchesEstimate($student);
-            $oldRem = max(0, (int)$est['remaining_batches']);
+            $oldRem = $isAlreadyExpired ? 0 : max(0, (int)$est['remaining_batches']);
             $newRemBatches = $oldRem + $extensionDays;
             $oldDays = CoursePlanService::getDoubleBatchBreakdown(max(1, $oldRem))['total_working_days'];
             $newDays = CoursePlanService::getDoubleBatchBreakdown(max(1, $newRemBatches))['total_working_days'];
             $extraWorkingDays = max(0, $newDays - ($oldRem > 0 ? $oldDays : 0));
             $newExpiry = $extraWorkingDays > 0
                 ? CoursePlanService::addWorkingDays($nextDay, $extraWorkingDays)
-                : $oldExpiry;
+                : $nextDay;
         } else {
             $newExpiry = CoursePlanService::addWorkingDays($nextDay, $extensionDays);
         }
