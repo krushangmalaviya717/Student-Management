@@ -857,19 +857,41 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <?php endif; ?>
             <?php endif; ?>
 
-            <?php if (!$student['entry_date'] && $queueRows): ?>
-            <div class="section-title">Confirm Joining</div>
+            <?php if (!$student['entry_date'] && $student['status'] !== 'cancelled' && has_permission('students.confirm_joining')):
+                $queuedBatchIds = array_map(static fn($q) => (int)$q['batch_id'], $queueRows);
+                $prefBatchId = (int)($student['preferred_batch_id'] ?? 0);
+            ?>
+            <div class="section-title">Confirm Joining (Manual / Backdated Entry Supported)</div>
+            <p class="muted" style="font-size: 12px; margin: 0 0 10px;">
+                Jo student already join thai gaya hoy (jem ke past date ma), to direct past <strong>Entry Date</strong> select karine confirm kari shako cho — expiry e date thi j ganase.
+            </p>
             <form method="post" class="row3">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="confirm_joining">
                 <div>
                     <label>Batch</label>
                     <select name="batch_id" required>
-                        <?php foreach ($queueRows as $q): ?><option value="<?= $q['batch_id'] ?>"><?= e($q['batch_name']) ?></option><?php endforeach; ?>
+                        <?php if ($queueRows): ?>
+                            <optgroup label="Waiting Queue Batch">
+                                <?php foreach ($queueRows as $q): ?>
+                                    <option value="<?= (int)$q['batch_id'] ?>"><?= e($q['batch_name']) ?></option>
+                                <?php endforeach; ?>
+                            </optgroup>
+                        <?php endif; ?>
+                        <optgroup label="All Active Batches">
+                            <?php foreach ($batches as $b):
+                                if (in_array((int)$b['id'], $queuedBatchIds, true)) continue;
+                                $free = max(0, (int)$b['capacity'] - (int)$b['active_count']);
+                            ?>
+                                <option value="<?= (int)$b['id'] ?>" <?= (!$queueRows && $prefBatchId === (int)$b['id']) ? 'selected' : '' ?>>
+                                    <?= e($b['name']) ?> (<?= (int)$b['active_count'] ?>/<?= (int)$b['capacity'] ?> &bull; <?= $free ?> Free)
+                                </option>
+                            <?php endforeach; ?>
+                        </optgroup>
                     </select>
                 </div>
                 <div>
-                    <label>Entry Date</label>
+                    <label>Entry Date (Past Date Allowed)</label>
                     <input type="date" name="entry_date" required value="<?= date('Y-m-d') ?>">
                 </div>
                 <div class="form-actions"><button class="btn" type="submit">Confirm Joining</button></div>

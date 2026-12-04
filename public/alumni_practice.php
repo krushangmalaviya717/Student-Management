@@ -9,6 +9,7 @@ if (!has_any_permission(['students.view', 'students.waiting_list'])) {
 }
 
 CoursePlanService::ensureSchema();
+CoursePlanService::autoCompleteExpiredStudents();
 $pdo = db();
 $uid = (int)current_user()['id'];
 $rateCfg = CoursePlanService::getAlumniRateConfig();
@@ -135,19 +136,21 @@ $bookings = $stmt->fetchAll();
 
 // Existing students list for optional linking (completed students first)
 $dbStudents = $pdo->query("
-    SELECT id, name, student_mobile, registration_no, status, course_status, final_expiry_date
-    FROM students
+    SELECT s.id, s.name, s.student_mobile, s.registration_no, s.status, s.course_status, s.final_expiry_date,
+           b.name AS last_batch_name
+    FROM students s
+    LEFT JOIN batches b ON b.id = s.joined_batch_id
     WHERE (
-        status = 'course_completed'
-        OR course_status = 'completed'
+        s.status = 'course_completed'
+        OR s.course_status = 'completed'
         OR (
-            status IN ('active', 'extended')
-            AND is_paused = 0
-            AND final_expiry_date IS NOT NULL
-            AND final_expiry_date < CURDATE()
+            s.status IN ('active', 'extended')
+            AND s.is_paused = 0
+            AND s.final_expiry_date IS NOT NULL
+            AND s.final_expiry_date < CURDATE()
         )
     )
-    ORDER BY name ASC
+    ORDER BY s.final_expiry_date DESC, s.name ASC
 ")->fetchAll();
 
 $statusBadgeMap = [
@@ -379,10 +382,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
         <form method="get" style="display: flex; gap: 8px; align-items: center;">
             <?php if ($filterBatch): ?><input type="hidden" name="batch" value="<?= $filterBatch ?>"><?php endif; ?>
             <?php if ($filterStatus !== 'all'): ?><input type="hidden" name="status" value="<?= e($filterStatus) ?>"><?php endif; ?>
-            <input type="text" name="q" value="<?= e($searchQ) ?>" placeholder="Search name, mobile, receipt..." style="width: 220px;">
-            <button type="submit" class="btn btn-sm btn-secondary">Search</button>
+            <input type="text" name="q" value="<?= e($searchQ) ?>" placeholder="Search name, mobile, receipt..." style="width: 220px; height: 36px; margin: 0;">
+            <button type="submit" class="btn btn-sm btn-secondary" style="height: 36px; margin: 0;">Search</button>
             <?php if ($searchQ !== ''): ?>
-                <a href="?<?= http_build_query(array_filter(['batch' => $filterBatch ?: null, 'status' => $filterStatus !== 'all' ? $filterStatus : null])) ?>" class="btn btn-sm btn-secondary">Clear</a>
+                <a href="?<?= http_build_query(array_filter(['batch' => $filterBatch ?: null, 'status' => $filterStatus !== 'all' ? $filterStatus : null])) ?>" class="btn btn-sm btn-secondary" style="height: 36px; margin: 0; display: inline-flex; align-items: center;">Clear</a>
             <?php endif; ?>
         </form>
     </div>
@@ -504,6 +507,52 @@ require_once __DIR__ . '/../includes/layout_header.php';
                 <tr>
                     <td colspan="8" class="muted" style="text-align: center; padding: 32px 20px;">
                         No alumni extra-days records found for this filter.
+                    </td>
+                </tr>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- COURSE COMPLETED STUDENTS DIRECTORY -->
+<div class="card" style="margin-top: 20px;">
+    <div class="card-header-bar">
+        <div>
+            <h2>Course Completed Students (<?= count($dbStudents) ?>)</h2>
+            <small class="muted">Students who have completed their course. Open Profile to Re-Join Full Course or click + Book Extra Days for Alumni Practice.</small>
+        </div>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Reg. No</th>
+                    <th>Student Name</th>
+                    <th>Mobile</th>
+                    <th>Last Batch</th>
+                    <th>Completion Date</th>
+                    <th class="text-right">Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php foreach ($dbStudents as $ds): ?>
+                <tr>
+                    <td><code><?= e($ds['registration_no'] ?: '-') ?></code></td>
+                    <td><strong><?= e($ds['name']) ?></strong></td>
+                    <td><?= e($ds['student_mobile'] ?: '-') ?></td>
+                    <td><?= e($ds['last_batch_name'] ?: '-') ?></td>
+                    <td style="font-variant-numeric: tabular-nums;"><?= format_date($ds['final_expiry_date']) ?></td>
+                    <td class="text-right" style="white-space: nowrap;">
+                        <a href="<?= url('public/student_profile.php?id=' . (int)$ds['id']) ?>" class="btn btn-sm btn-secondary">Profile</a>
+                        <button type="button" class="btn btn-sm btn-primary" onclick='openAddAlumniModalForStudent(<?= (int)$ds["id"] ?>, <?= json_encode($ds["name"]) ?>, <?= json_encode($ds["student_mobile"] ?? "") ?>)'>+ Book Extra Days</button>
+                    </td>
+                </tr>
+                <?php endforeach; ?>
+                <?php if (!$dbStudents): ?>
+                <tr>
+                    <td colspan="6" class="muted" style="text-align: center; padding: 24px 20px;">
+                        No course completed students yet.
                     </td>
                 </tr>
                 <?php endif; ?>
@@ -847,6 +896,17 @@ function closeModal(id) {
 
 function openAddAlumniModal() {
     setEntryMode('manual');
+    updateQuotePreview('add_days_count', 'add_quote_box');
+    document.getElementById('addAlumniModal').classList.add('active');
+}
+
+function openAddAlumniModalForStudent(id, name, mobile) {
+    setEntryMode('existing');
+    document.getElementById('add_student_id').value = id;
+    document.getElementById('alumniStudentSearch').value = name + (mobile ? ' (' + mobile + ')' : '');
+    document.getElementById('add_student_name').value = name;
+    document.getElementById('add_student_mobile').value = mobile || '';
+    document.getElementById('clearAlumniStudentBtn').style.display = 'flex';
     updateQuotePreview('add_days_count', 'add_quote_box');
     document.getElementById('addAlumniModal').classList.add('active');
 }

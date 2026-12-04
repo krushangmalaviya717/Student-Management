@@ -57,7 +57,9 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
         $stmt = $pdo->prepare(
             "UPDATE students SET
                 entry_date = ?, base_expiry_date = ?, final_expiry_date = ?,
-                joined_batch_id = ?, course_status = 'active', status = 'active',
+                joined_batch_id = ?, form_status = 'confirmed',
+                confirmed_at = COALESCE(confirmed_at, NOW()),
+                course_status = 'active', status = 'active',
                 updated_at = NOW()
              WHERE id = ?"
         );
