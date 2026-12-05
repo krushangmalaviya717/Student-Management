@@ -40,12 +40,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         flash('success', 'Kiosk & Location settings saved.');
         redirect('public/attendance_kiosk.php');
     }
+
+    if ($action === 'regenerate_physical_qr') {
+        require_permission('staff.manage');
+        PunchKioskService::regeneratePhysicalQrSecret((int)current_user()['id']);
+        flash('success', 'Physical Wall QR code regenerated. Please print the new QR poster.');
+        redirect('public/attendance_kiosk.php');
+    }
 }
 
 $today = date('Y-m-d');
 $dailySheet = AttendanceService::getDailySheet($today);
 $live = PunchKioskService::generateLiveToken();
 $kioskCfg = PunchKioskService::getSettings();
+$gpsConfigured = ($kioskCfg['class_lat'] !== '' && $kioskCfg['class_lng'] !== '');
 $businessName = get_setting('business_name', 'Devangi Sewing Classes');
 
 // Build LAN-reachable base URL so phones on same Wi-Fi can scan QR even if PC opened localhost
@@ -111,6 +119,45 @@ body { background: #0f172a; color: #f8fafc; min-height: 100vh; margin: 0; font-f
     <?php foreach (get_flashes() as $f): ?>
         <div class="flash flash-<?= e($f['type']) ?>" style="margin-bottom:14px;"><?= e($f['message']) ?></div>
     <?php endforeach; ?>
+
+    <!-- Physical Wall QR Poster Banner -->
+    <div class="kiosk-card" style="margin-bottom:20px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:14px; border-color: <?= $gpsConfigured ? '#059669' : '#b91c1c' ?>;">
+        <div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span style="font-size:15px; font-weight:800; color:#fff;">Physical Wall QR (Print Once, Auto-Rotates Daily)</span>
+                <span style="background:#1e3a8a; color:#bfdbfe; font-size:11px; font-weight:700; padding:3px 10px; border-radius:999px;">
+                    Today's Dynamic Key: <?= strtoupper(substr(PunchKioskService::getDailyDynamicToken(), 0, 8)) ?>
+                </span>
+                <?php if ($gpsConfigured): ?>
+                    <span style="background:#065f46; color:#a7f3d0; font-size:11px; font-weight:700; padding:3px 10px; border-radius:999px;">
+                        GPS Geo-Fence Active (<?= (int)$kioskCfg['radius_meters'] ?>m)
+                    </span>
+                <?php else: ?>
+                    <span style="background:#7f1d1d; color:#fecaca; font-size:11px; font-weight:700; padding:3px 10px; border-radius:999px;">
+                        GPS Location Not Set Yet!
+                    </span>
+                <?php endif; ?>
+            </div>
+            <div style="font-size:12.5px; color:#94a3b8; margin-top:4px;">
+                Staff scan this 1 printed QR with their own phone — auto-detects staff, checks class GPS location, and marks attendance immediately.
+                <?php if (!$gpsConfigured && has_permission('staff.manage')): ?>
+                    <button type="button" onclick="document.getElementById('kioskSettingsModal').classList.add('active')" style="background:none; border:none; color:#38bdf8; text-decoration:underline; cursor:pointer; padding:0; font-size:12.5px; font-weight:700;">Set Class GPS Location now</button>
+                <?php endif; ?>
+            </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <a href="<?= url('public/print_staff_qr.php') ?>" target="_blank" class="btn btn-sm" style="background:#10b981; color:#fff; border:none;">
+                Print Physical QR Poster
+            </a>
+            <?php if (has_permission('staff.manage')): ?>
+                <form method="post" style="margin:0;" onsubmit="return confirm('Regenerate Physical QR? The old printed QR poster will stop working.');">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="regenerate_physical_qr">
+                    <button type="submit" class="btn btn-sm btn-secondary">Regenerate QR</button>
+                </form>
+            <?php endif; ?>
+        </div>
+    </div>
 
     <div class="kiosk-grid">
         <!-- Left: Dynamic QR Code -->
@@ -201,6 +248,12 @@ body { background: #0f172a; color: #f8fafc; min-height: 100vh; margin: 0; font-f
                 <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13.5px;">
                     <input type="checkbox" name="require_kiosk_token" value="1" <?= $kioskCfg['require_kiosk_token'] ? 'checked' : '' ?>>
                     <span>Require Live 60s QR / Class Code for Mobile Punch</span>
+                </label>
+            </div>
+            <div style="margin-bottom:12px; padding-top:10px; border-top:1px solid #334155;">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:13.5px;">
+                    <input type="checkbox" name="allow_punch_out" value="1" <?= $kioskCfg['allow_punch_out'] ? 'checked' : '' ?>>
+                    <span>Enable Punch-Out on 2nd QR Scan (off = Punch-In only)</span>
                 </label>
             </div>
             <div style="margin-bottom:12px; padding-top:10px; border-top:1px solid #334155;">

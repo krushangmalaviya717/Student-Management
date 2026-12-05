@@ -10,6 +10,33 @@ require_once __DIR__ . '/../includes/components/kpi_card.php';
 // Require staff.view to view directory; staff.manage for mutations
 require_permission('staff.view');
 
+// AJAX endpoint for Admin 1-time Staff Phone Link QR
+if (($_GET['ajax'] ?? '') === 'get_setup_qr') {
+    require_permission('staff.manage');
+    header('Content-Type: application/json');
+    $sid = (int)($_GET['id'] ?? 0);
+    $st = StaffService::getStaffById($sid);
+    if (!$st || $st['status'] !== 'active') {
+        http_response_code(404);
+        echo json_encode(['ok' => false, 'error' => 'Active staff member not found.']);
+        exit;
+    }
+    $tok = PunchKioskService::generateStaffSetupToken($sid);
+    $punchUrl = url('public/staff_punch.php');
+    $lanIp = @getHostByName(getHostName());
+    if ($lanIp && $lanIp !== '127.0.0.1') {
+        $punchBaseUrl = preg_replace('#^(https?://)(localhost|127\.0\.0\.1)#i', '$1' . $lanIp, $punchUrl);
+    } else {
+        $punchBaseUrl = $punchUrl;
+    }
+    echo json_encode([
+        'ok' => true,
+        'url' => $punchBaseUrl . '?setup=' . urlencode($tok),
+        'staff_name' => $st['name'],
+    ]);
+    exit;
+}
+
 $user = current_user();
 $canManageStaff = has_permission('staff.manage');
 $error = null;
@@ -433,6 +460,8 @@ require_once __DIR__ . '/../includes/layout_header.php';
                                         <input type="hidden" name="id" value="<?= $st['id'] ?>">
                                         <button type="submit" class="btn btn-sm btn-secondary" title="Reset Punch Phone Device Lock">Unlock Phone</button>
                                     </form>
+                                    <?php elseif ($st['status'] === 'active'): ?>
+                                    <button type="button" class="btn btn-sm" style="background:#059669; color:#fff; border:none;" onclick="openLinkPhoneModal(<?= (int)$st['id'] ?>, <?= htmlspecialchars(json_encode($st['name']), ENT_QUOTES, 'UTF-8') ?>)" title="Register this staff member's phone">Link Phone</button>
                                     <?php endif; ?>
 
                                     <form method="post" style="display: inline; margin: 0;" onsubmit="return confirm('Change active status for this staff member?');">
@@ -991,6 +1020,7 @@ window.addEventListener('click', function(event) {
     if (event.target === document.getElementById('addStaffModal')) closeAddModal();
     if (event.target === document.getElementById('editStaffModal')) closeEditModal();
     if (event.target === document.getElementById('viewStaffModal')) closeViewModal();
+    if (event.target === document.getElementById('linkPhoneModal')) closeLinkPhoneModal();
 });
 
 window.addEventListener('keydown', function(event) {
@@ -998,8 +1028,74 @@ window.addEventListener('keydown', function(event) {
         closeAddModal();
         closeEditModal();
         closeViewModal();
+        closeLinkPhoneModal();
     }
 });
+
+var currentSetupUrl = '';
+function openLinkPhoneModal(staffId, staffName) {
+    document.getElementById('linkPhoneStaffName').textContent = staffName;
+    document.getElementById('linkPhoneQrBox').innerHTML = '<div style="padding:20px;color:#64748b;font-size:13px;">Generating 1-time QR...</div>';
+    document.getElementById('linkPhoneUrlInput').value = '';
+    document.getElementById('linkPhoneModal').classList.add('active');
+
+    fetch('?ajax=get_setup_qr&id=' + encodeURIComponent(staffId))
+        .then(function(r) { return r.json(); })
+        .then(function(res) {
+            if (!res.ok) {
+                document.getElementById('linkPhoneQrBox').innerHTML = '<div style="color:#b91c1c;padding:12px;">' + escapeHtml(res.error || 'Error') + '</div>';
+                return;
+            }
+            currentSetupUrl = res.url;
+            document.getElementById('linkPhoneUrlInput').value = res.url;
+            var box = document.getElementById('linkPhoneQrBox');
+            box.innerHTML = '';
+            if (typeof QRCode !== 'undefined') {
+                new QRCode(box, { text: res.url, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M });
+            } else {
+                box.innerHTML = '<div style="color:#475569;font-size:12.5px;">Copy the setup link below and open it on the staff phone.</div>';
+            }
+        })
+        .catch(function() {
+            document.getElementById('linkPhoneQrBox').innerHTML = '<div style="color:#b91c1c;padding:12px;">Network error.</div>';
+        });
+}
+function closeLinkPhoneModal() {
+    document.getElementById('linkPhoneModal').classList.remove('active');
+}
+function copySetupLink() {
+    var inp = document.getElementById('linkPhoneUrlInput');
+    if (!inp.value) return;
+    if (navigator.clipboard) {
+        navigator.clipboard.writeText(inp.value);
+    } else {
+        inp.select();
+        document.execCommand('copy');
+    }
+    alert('1-Time Phone Link copied! Open this link on the staff member\'s phone once.');
+}
 </script>
+
+<!-- Link Staff Phone Modal (1-Time Admin Setup) -->
+<div class="modal-backdrop" id="linkPhoneModal">
+    <div class="modal" style="max-width: 420px; text-align:center;">
+        <div class="modal-header">
+            <h3>Link Phone: <span id="linkPhoneStaffName" style="color:var(--primary);"></span></h3>
+            <button type="button" class="modal-close" onclick="closeLinkPhoneModal()">&times;</button>
+        </div>
+        <div class="modal-body" style="padding:20px;">
+            <p style="font-size:13px; color:var(--muted); margin:0 0 14px;">
+                Scan this 1-time QR from <strong style="color:var(--text);">that staff member's phone</strong> (or send the link below once). Once opened, their phone will be locked to their account.
+            </p>
+            <div id="linkPhoneQrBox" style="display:inline-flex; padding:12px; background:#fff; border:1px solid var(--border); border-radius:12px; margin-bottom:14px;"></div>
+            <div style="display:flex; gap:8px; margin-top:6px;">
+                <input type="text" id="linkPhoneUrlInput" readonly class="form-control" style="font-size:12px;" placeholder="Generating...">
+                <button type="button" class="btn btn-sm btn-secondary" onclick="copySetupLink()">Copy</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
 
 <?php require_once __DIR__ . '/../includes/layout_footer.php'; ?>
