@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/services/StaffService.php';
 require_permission('users.manage');
 
 $pdo = db();
@@ -67,6 +68,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 password_hash($password, PASSWORD_DEFAULT),
             ]);
             log_audit('user', (int)$pdo->lastInsertId(), 'create', null, ['email' => $email, 'phone' => $phone10, 'role_id' => $roleId]);
+            StaffService::syncAdminUsersToStaff();
             flash('success', 'User created successfully.');
 
         } elseif ($action === 'toggle_status') {
@@ -85,6 +87,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             $pdo->prepare("UPDATE users SET status = IF(status='active','inactive','active'), session_version = session_version + 1 WHERE id = ?")->execute([$uid]);
+            $pdo->prepare("UPDATE staff s JOIN users u ON u.id = s.user_id SET s.status = u.status WHERE u.id = ?")->execute([$uid]);
             log_audit('user', $uid, 'toggle_status', null, null);
             flash('success', 'User status updated and active sessions refreshed.');
 

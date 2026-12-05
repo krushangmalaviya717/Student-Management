@@ -47,7 +47,7 @@ class AttendanceService
      */
     public static function getDailySheet(string $date): array
     {
-        StaffService::ensureScheduleColumns();
+        StaffService::syncAdminUsersToStaff();
         $pdo = db();
         $holidayInfo = self::getHolidayInfo($date);
 

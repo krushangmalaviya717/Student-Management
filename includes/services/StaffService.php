@@ -10,6 +10,69 @@ require_once __DIR__ . '/../auth.php';
 class StaffService
 {
     private static bool $scheduleColumnsChecked = false;
+    private static bool $usersSynced = false;
+
+    /**
+     * Automatically sync any Admin/Staff panel users (from `users` + `roles`)
+     * into the `staff` table so they appear in Staff Directory & Attendance
+     * without requiring manual duplicate entry.
+     */
+    public static function syncAdminUsersToStaff(): void
+    {
+        if (self::$usersSynced) {
+            return;
+        }
+        self::$usersSynced = true;
+        self::ensureScheduleColumns();
+
+        $pdo = db();
+        $rows = $pdo->query("
+            SELECT u.id, u.name, u.phone, u.email, u.status, r.display_name AS role_display
+            FROM users u
+            JOIN roles r ON r.id = u.role_id
+            WHERE r.admin_panel_access = 1
+              AND r.name != 'super_admin'
+              AND NOT EXISTS (SELECT 1 FROM staff s WHERE s.user_id = u.id)
+        ")->fetchAll(PDO::FETCH_ASSOC);
+
+        if (empty($rows)) {
+            return;
+        }
+
+        $findByPhone = $pdo->prepare("
+            SELECT id FROM staff
+            WHERE user_id IS NULL
+              AND phone != ''
+              AND RIGHT(REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+', ''), 10) = ?
+            LIMIT 1
+        ");
+        $linkStmt = $pdo->prepare("UPDATE staff SET user_id = ?, email = COALESCE(email, ?), status = ? WHERE id = ?");
+        $insStmt = $pdo->prepare("
+            INSERT INTO staff (user_id, name, phone, email, designation, status)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ");
+
+        foreach ($rows as $u) {
+            $phone10 = normalize_login_phone((string)($u['phone'] ?? ''));
+            $matchedId = 0;
+            if ($phone10) {
+                $findByPhone->execute([$phone10]);
+                $matchedId = (int)$findByPhone->fetchColumn();
+            }
+            if ($matchedId > 0) {
+                $linkStmt->execute([(int)$u['id'], $u['email'] ?: null, $u['status'] ?: 'active', $matchedId]);
+            } else {
+                $insStmt->execute([
+                    (int)$u['id'],
+                    $u['name'],
+                    $phone10 ?: (string)($u['phone'] ?? ''),
+                    $u['email'] ?: null,
+                    $u['role_display'] ?: 'Staff',
+                    $u['status'] ?: 'active',
+                ]);
+            }
+        }
+    }
 
     /**
      * Ensure duty_type, shift_in_time, shift_out_time columns exist on staff table.
@@ -65,7 +128,7 @@ class StaffService
      */
     public static function getAllStaff(?string $status = null, ?int $batchId = null, ?string $search = null): array
     {
-        self::ensureScheduleColumns();
+        self::syncAdminUsersToStaff();
         $pdo = db();
         $params = [];
         $where = [];
