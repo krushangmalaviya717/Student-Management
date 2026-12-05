@@ -1077,13 +1077,13 @@ function copySetupLink() {
 </script>
 
 <!-- Link Staff Phone Modal (1-Time Admin Setup) -->
-<div class="modal-backdrop" id="linkPhoneModal">
-    <div class="modal" style="max-width: 420px; text-align:center;">
-        <div class="modal-header">
+<div class="custom-modal-overlay" id="linkPhoneModal">
+    <div class="custom-modal" style="max-width: 420px; text-align:center;">
+        <div class="custom-modal-header">
             <h3>Link Phone: <span id="linkPhoneStaffName" style="color:var(--primary);"></span></h3>
             <button type="button" class="modal-close" onclick="closeLinkPhoneModal()">&times;</button>
         </div>
-        <div class="modal-body" style="padding:20px;">
+        <div class="custom-modal-body" style="padding:20px;">
             <p style="font-size:13px; color:var(--muted); margin:0 0 14px;">
                 Scan this 1-time QR from <strong style="color:var(--text);">that staff member's phone</strong> (or send the link below once). Once opened, their phone will be locked to their account.
             </p>
