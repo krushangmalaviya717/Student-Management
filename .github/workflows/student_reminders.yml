@@ -1,0 +1,17 @@
+name: Daily Student WhatsApp Reminders
+
+on:
+  schedule:
+    # 00:30 UTC = 06:00 AM IST every day (before morning batches)
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-student-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Daily 2nd Due & 3-Day Extension WhatsApp Reminders
+        run: |
+          BASE_URL="${{ secrets.STUDENT_REMINDERS_URL || 'https://devangistudent.com/api/student_reminders_cron.php' }}"
+          API_KEY="${{ secrets.API_SECRET_KEY || 'devangi_secret_api_key_2026' }}"
+          curl -fsS "${BASE_URL}?key=${API_KEY}"

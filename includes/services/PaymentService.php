@@ -13,10 +13,47 @@ require_once __DIR__ . '/WhatsAppService.php';
 class PaymentService
 {
     /**
-     * Verify Payment WhatsApp OTP, configured hashed Master PIN, or User Password
+     * Get configured verification mode for a given scope:
+     *   - 'payment'         => 'otp' | 'password' | 'both'
+     *   - 'payment_delete'  => 'otp' | 'password' | 'both'
+     *   - 'change_password' => 'otp' | 'password'
+     */
+    public static function getAuthMode(string $scope = 'payment'): string
+    {
+        if ($scope === 'payment_delete') {
+            $val = strtolower(trim((string)get_setting('auth_mode_payment_delete', 'otp')));
+            return in_array($val, ['otp', 'password', 'both'], true) ? $val : 'otp';
+        }
+        if ($scope === 'change_password') {
+            $val = strtolower(trim((string)get_setting('auth_mode_change_password', 'otp')));
+            return in_array($val, ['otp', 'password'], true) ? $val : 'otp';
+        }
+        $val = strtolower(trim((string)get_setting('auth_mode_payment', 'otp')));
+        return in_array($val, ['otp', 'password', 'both'], true) ? $val : 'otp';
+    }
+
+    /**
+     * Verify the currently logged-in staff/admin user's login password.
+     */
+    public static function verifyUserLoginPassword(string $password, int $userId): bool
+    {
+        if ($password === '' || $userId <= 0) {
+            return false;
+        }
+        $stmt = db()->prepare("SELECT password_hash, status FROM users WHERE id = ? LIMIT 1");
+        $stmt->execute([$userId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row || ($row['status'] ?? '') !== 'active') {
+            return false;
+        }
+        return password_verify($password, (string)($row['password_hash'] ?? ''));
+    }
+
+    /**
+     * Verify Payment Authorization using configured mode ('otp', 'password', or 'both')
      * with brute-force rate limiting (5 failures -> 5-minute cooldown).
      */
-    public static function verifySecretPin(string $pin, int $userId): bool
+    public static function verifySecretPin(string $pin, int $userId, string $scope = 'payment'): bool
     {
         $pin = trim($pin);
         if ($pin === '') {
@@ -28,7 +65,7 @@ class PaymentService
         $dbLockRem = WhatsAppService::getLockoutRemaining($dbRateKey);
         if ($dbLockRem > 0) {
             $mins = max(1, (int)ceil($dbLockRem / 60));
-            throw new RuntimeException("Too many failed PIN/OTP attempts. Please wait {$mins} minute(s) before trying again.");
+            throw new RuntimeException("Too many failed verification attempts. Please wait {$mins} minute(s) before trying again.");
         }
 
         $rateKey = '_pin_verify_attempts_' . $userId;
@@ -37,12 +74,25 @@ class PaymentService
             if (($state['locked_until'] ?? 0) > time()) {
                 $remainingSec = $state['locked_until'] - time();
                 $mins = max(1, (int)ceil($remainingSec / 60));
-                throw new RuntimeException("Too many failed PIN/OTP attempts. Please wait {$mins} minute(s) before trying again.");
+                throw new RuntimeException("Too many failed verification attempts. Please wait {$mins} minute(s) before trying again.");
             }
         }
 
-        // Verify strictly via 6-digit Owner WhatsApp OTP (no Master PIN or password fallback)
-        $verified = WhatsAppService::verifyOtp($pin);
+        $mode = self::getAuthMode($scope);
+        $verified = false;
+
+        if ($mode === 'password') {
+            $verified = self::verifyUserLoginPassword($pin, $userId);
+        } elseif ($mode === 'both') {
+            if (self::verifyUserLoginPassword($pin, $userId)) {
+                $verified = true;
+            } elseif (preg_match('/^\d{6}$/', $pin)) {
+                $verified = WhatsAppService::verifyOtp($pin);
+            }
+        } else {
+            // 'otp' (default)
+            $verified = WhatsAppService::verifyOtp($pin);
+        }
 
         if ($verified) {
             WhatsAppService::clearRateLimit($dbRateKey);
@@ -419,6 +469,17 @@ class PaymentService
                         'received_and_time' => $collectorName . ' • ' . date('d-M-Y, h:i A'),
                         'app_url' => 'https://devangistudent.com/public/student/fees.php',
                     ]);
+
+                    // If full course fee is now paid, also send Payment Complete template
+                    if ($remainingAfter <= 0.01 && $totalFee > 0 && $stage !== 'form_fee') {
+                        WhatsAppService::sendStudentPaymentComplete($stMobile, [
+                            'student_name' => $stName,
+                            'total_paid' => $totalPaidAfter,
+                            'receipt_no' => $receiptNo,
+                            'batch_name' => $batchLabel,
+                            'app_url' => 'https://devangistudent.com/public/student/fees.php',
+                        ]);
+                    }
                 }
             } catch (Throwable $notifyErr) {
                 // Keep payment recording non-blocking
@@ -436,9 +497,9 @@ class PaymentService
      */
     public static function deletePayment(int $paymentId, int $actorId, string $secretPin, ?string $reason = null): bool
     {
-        // 1. PIN verification
-        if (!self::verifySecretPin($secretPin, $actorId)) {
-            throw new InvalidArgumentException('Invalid security PIN / OTP or password.');
+        // 1. PIN / OTP / Password verification
+        if (!self::verifySecretPin($secretPin, $actorId, 'payment_delete')) {
+            throw new InvalidArgumentException('Invalid verification password or OTP.');
         }
 
         $pdo = db();
@@ -668,7 +729,7 @@ class PaymentService
             SELECT id, name, registration_no, form_no, student_mobile, entry_date, expected_joining_date, status,
                    form_fee_amount, joining_fee_amount, second_payment_amount, total_course_fee 
             FROM students 
-            WHERE status IN ('confirmed', 'waiting_ready', 'joining_confirmed', 'active', 'extended', 'course_completed')
+            WHERE status IN ('confirmed', 'waiting_ready', 'joining_confirmed', 'active', 'extended')
               AND is_temporary = 0
             ORDER BY name ASC
         ")->fetchAll();

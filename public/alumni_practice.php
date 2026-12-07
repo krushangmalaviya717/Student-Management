@@ -545,7 +545,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <td style="font-variant-numeric: tabular-nums;"><?= format_date($ds['final_expiry_date']) ?></td>
                     <td class="text-right" style="white-space: nowrap;">
                         <a href="<?= url('public/student_profile.php?id=' . (int)$ds['id']) ?>" class="btn btn-sm btn-secondary">Profile</a>
-                        <button type="button" class="btn btn-sm btn-primary" onclick='openAddAlumniModalForStudent(<?= (int)$ds["id"] ?>, <?= json_encode($ds["name"]) ?>, <?= json_encode($ds["student_mobile"] ?? "") ?>)'>+ Book Extra Days</button>
+                        <button type="button" class="btn btn-sm btn-primary" onclick="openAddAlumniModalForStudent(<?= (int)$ds['id'] ?>, <?= htmlspecialchars(json_encode($ds['name']), ENT_QUOTES, 'UTF-8') ?>, <?= htmlspecialchars(json_encode($ds['student_mobile'] ?? ''), ENT_QUOTES, 'UTF-8') ?>)">+ Book Extra Days</button>
                     </td>
                 </tr>
                 <?php endforeach; ?>

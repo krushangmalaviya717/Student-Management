@@ -1,14 +1,19 @@
 <?php
 /**
- * Shared Owner WhatsApp OTP Authorization Widget
+ * Shared Owner WhatsApp OTP / Login Password Authorization Widget
  * Expected variables:
  *   $otpSendFn (string): JS function name to call when sending WhatsApp OTP
+ *   $authScope (string, optional): 'payment' (default) or 'payment_delete'
  */
 $waCfg = WhatsAppService::getConfig();
 $maskedList = [];
 if ($waCfg['mobile_1'] !== '') $maskedList[] = WhatsAppService::maskPhone($waCfg['mobile_1']);
 if ($waCfg['mobile_2'] !== '') $maskedList[] = WhatsAppService::maskPhone($waCfg['mobile_2']);
 $sendFn = $otpSendFn ?? 'sendPaymentWhatsAppOtp';
+$authScope = $authScope ?? 'payment';
+$authMode = class_exists('PaymentService') ? PaymentService::getAuthMode($authScope) : 'otp';
+$authUser = function_exists('current_user') ? current_user() : null;
+$initialMode = ($authMode === 'otp') ? 'otp' : 'password';
 ?>
 <style>
 .auth-card {
@@ -130,6 +135,53 @@ $sendFn = $otpSendFn ?? 'sendPaymentWhatsAppOtp';
     font-size: 11.5px;
     color: var(--muted, #64748b);
 }
+.auth-mode-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    background: #f1f5f9;
+    padding: 4px;
+    border-radius: 9px;
+    margin-bottom: 12px;
+}
+.auth-mode-btn {
+    border: none;
+    background: transparent;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted, #64748b);
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+.auth-mode-btn.active {
+    background: #fff;
+    color: var(--text, #0f172a);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.auth-pwd-wrap {
+    position: relative;
+}
+.auth-pwd-wrap input {
+    width: 100%;
+    padding-right: 40px;
+    height: 42px;
+    font-size: 14px;
+}
+.auth-pwd-toggle {
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    color: var(--muted, #64748b);
+    cursor: pointer;
+    padding: 4px;
+    display: inline-flex;
+    align-items: center;
+}
 </style>
 
 <div class="auth-card" id="otpAuthCard">
@@ -138,51 +190,110 @@ $sendFn = $otpSendFn ?? 'sendPaymentWhatsAppOtp';
     <div class="auth-card-top">
         <div class="auth-title">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span>Owner WhatsApp OTP *</span>
+            <span id="authCardTitleText">
+                <?= $authMode === 'password' ? 'Staff / Admin Login Password *' : ($authMode === 'both' ? 'Authorization (Password or OTP) *' : 'Owner WhatsApp OTP *') ?>
+            </span>
         </div>
-        <span class="auth-otp-badge">5-Min Validity • OTP Only</span>
+        <span class="auth-otp-badge" id="authCardBadgeText">
+            <?= $authMode === 'password' ? 'Login Password • No OTP' : ($authMode === 'both' ? 'Password or 5-Min OTP' : '5-Min Validity • OTP Only') ?>
+        </span>
     </div>
 
-    <div class="wa-send-row">
-        <div style="font-size: 12px; color: var(--muted, #64748b); line-height: 1.35;">
-            <?php if (!empty($maskedList)): ?>
-                OTP will be sent to Owner WhatsApp:<br>
-                <strong style="color: var(--text, #0f172a);"><?= e(implode(' & ', $maskedList)) ?></strong>
-            <?php else: ?>
-                Owner WhatsApp not configured. <a href="<?= url('public/settings.php') ?>" style="font-weight: 600;">Configure in Settings</a>
-            <?php endif; ?>
+    <?php if ($authMode === 'both'): ?>
+    <div class="auth-mode-switch" id="authModeSwitch">
+        <button type="button" class="auth-mode-btn active" id="authTabPwd" onclick="setAuthWidgetMode('password')">Login Password</button>
+        <button type="button" class="auth-mode-btn" id="authTabOtp" onclick="setAuthWidgetMode('otp')">WhatsApp OTP</button>
+    </div>
+    <?php endif; ?>
+
+    <?php if ($authMode === 'password' || $authMode === 'both'): ?>
+    <div id="authPasswordPane" style="<?= $initialMode === 'password' ? '' : 'display:none;' ?>">
+        <div style="font-size: 12px; color: var(--muted, #64748b); margin-bottom: 8px;">
+            Enter your login password<?php if ($authUser): ?> for <strong style="color: var(--text, #0f172a);"><?= e($authUser['name'] ?? 'Current User') ?></strong><?php endif; ?>:
         </div>
-        <button type="button" id="sendWaOtpBtn" onclick="<?= e($sendFn) ?>()" class="wa-send-btn">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
-            <span id="sendWaOtpLabel">Send WhatsApp OTP</span>
-        </button>
+        <div class="auth-pwd-wrap">
+            <input type="password" id="authPasswordInput" placeholder="Enter your login password" autocomplete="current-password" oninput="syncAuthSecret()">
+            <button type="button" class="auth-pwd-toggle" onclick="toggleAuthPwdVis()" title="Show/Hide Password" aria-label="Show or hide password">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+        </div>
+        <div class="otp-helper-row" style="margin-top: 6px;">
+            <span>No WhatsApp OTP message will be sent.</span>
+        </div>
     </div>
+    <?php endif; ?>
 
-    <div id="waOtpStatusBox" class="wa-status-banner">
-        <span id="waOtpStatusText"></span>
-        <span id="waOtpExpiryPill" class="otp-expiry-pill" style="display: none;">05:00</span>
-    </div>
+    <?php if ($authMode === 'otp' || $authMode === 'both'): ?>
+    <div id="authOtpPane" style="<?= $initialMode === 'otp' ? '' : 'display:none;' ?>">
+        <div class="wa-send-row">
+            <div style="font-size: 12px; color: var(--muted, #64748b); line-height: 1.35;">
+                <?php if (!empty($maskedList)): ?>
+                    OTP will be sent to Owner WhatsApp:<br>
+                    <strong style="color: var(--text, #0f172a);"><?= e(implode(' & ', $maskedList)) ?></strong>
+                <?php else: ?>
+                    Owner WhatsApp not configured. <a href="<?= url('public/settings.php') ?>" style="font-weight: 600;">Configure in Settings</a>
+                <?php endif; ?>
+            </div>
+            <button type="button" id="sendWaOtpBtn" onclick="<?= e($sendFn) ?>()" class="wa-send-btn">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+                <span id="sendWaOtpLabel">Send WhatsApp OTP</span>
+            </button>
+        </div>
 
-    <div class="otp-digit-grid" id="otpDigitGrid">
-        <?php for ($i = 0; $i < 6; $i++): ?>
-            <input type="text" class="otp-digit-box" maxlength="1" inputmode="numeric" pattern="\d" autocomplete="off" aria-label="OTP digit <?= $i + 1 ?>">
-        <?php endfor; ?>
-    </div>
+        <div id="waOtpStatusBox" class="wa-status-banner">
+            <span id="waOtpStatusText"></span>
+            <span id="waOtpExpiryPill" class="otp-expiry-pill" style="display: none;">05:00</span>
+        </div>
 
-    <div class="otp-helper-row">
-        <span id="otpDigitProgress">Enter 6-digit OTP from Owner's WhatsApp</span>
-        <button type="button" onclick="clearOtpBoxes()" style="background:none;border:none;color:var(--muted,#64748b);font-size:11.5px;cursor:pointer;padding:0;text-decoration:underline;">Clear</button>
+        <div class="otp-digit-grid" id="otpDigitGrid">
+            <?php for ($i = 0; $i < 6; $i++): ?>
+                <input type="text" class="otp-digit-box" maxlength="1" inputmode="numeric" pattern="\d" autocomplete="off" aria-label="OTP digit <?= $i + 1 ?>">
+            <?php endfor; ?>
+        </div>
+
+        <div class="otp-helper-row">
+            <span id="otpDigitProgress">Enter 6-digit OTP from Owner's WhatsApp</span>
+            <button type="button" onclick="clearOtpBoxes()" style="background:none;border:none;color:var(--muted,#64748b);font-size:11.5px;cursor:pointer;padding:0;text-decoration:underline;">Clear</button>
+        </div>
     </div>
+    <?php endif; ?>
 </div>
 
 <script>
 (function() {
-    window.currentAuthMode = 'otp';
+    window.configuredAuthMode = <?= json_encode($authMode) ?>;
+    window.currentAuthMode = <?= json_encode($initialMode) ?>;
     var expiryTimer = null;
     var cooldownTimer = null;
 
+    window.toggleAuthPwdVis = function() {
+        var inp = document.getElementById('authPasswordInput');
+        if (!inp) return;
+        inp.type = (inp.type === 'password') ? 'text' : 'password';
+    };
+
+    window.setAuthWidgetMode = function(mode) {
+        window.currentAuthMode = mode;
+        var pwdPane = document.getElementById('authPasswordPane');
+        var otpPane = document.getElementById('authOtpPane');
+        var tabPwd = document.getElementById('authTabPwd');
+        var tabOtp = document.getElementById('authTabOtp');
+        if (pwdPane) pwdPane.style.display = (mode === 'password') ? 'block' : 'none';
+        if (otpPane) otpPane.style.display = (mode === 'otp') ? 'block' : 'none';
+        if (tabPwd) tabPwd.classList.toggle('active', mode === 'password');
+        if (tabOtp) tabOtp.classList.toggle('active', mode === 'otp');
+        syncAuthSecret();
+        focusAuthInput();
+    };
+
     window.syncAuthSecret = function() {
         var hidden = document.getElementById('secretPinInput');
+        if (!hidden) return;
+        if (window.currentAuthMode === 'password') {
+            var pwdEl = document.getElementById('authPasswordInput');
+            hidden.value = pwdEl ? pwdEl.value : '';
+            return;
+        }
         var code = '';
         document.querySelectorAll('#otpDigitGrid .otp-digit-box').forEach(function(b) {
             code += b.value.replace(/\D/g, '');
@@ -207,6 +318,11 @@ $sendFn = $otpSendFn ?? 'sendPaymentWhatsAppOtp';
     };
 
     window.focusAuthInput = function() {
+        if (window.currentAuthMode === 'password') {
+            var pwdEl = document.getElementById('authPasswordInput');
+            if (pwdEl) pwdEl.focus();
+            return;
+        }
         var boxes = document.querySelectorAll('#otpDigitGrid .otp-digit-box');
         for (var i = 0; i < boxes.length; i++) {
             if (!boxes[i].value) { boxes[i].focus(); return; }

@@ -38,8 +38,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash('success', 'Joining confirmed. Student is now Active.');
         } elseif ($action === 'add_extension') {
             require_permission('students.extend');
+            $extType = $_POST['extension_type'] ?? 'per_day';
+            $extDays = (int)$_POST['extension_days'];
             $override = $_POST['override_amount'] !== '' ? (float)$_POST['override_amount'] : null;
-            create_extension($id, (int)$_POST['extension_days'], $_POST['reason'] ?: null, current_user()['id'], $override, $_POST['override_reason'] ?: null);
+            $reason = trim($_POST['reason'] ?? '') ?: null;
+            $overrideReason = trim($_POST['override_reason'] ?? '') ?: null;
+            if ($extType === 'package') {
+                $pkgDays = (int)($_POST['package_course_days'] ?? 0);
+                if ($pkgDays > 0) {
+                    $plan = CoursePlanService::getPlan($pkgDays);
+                    $extDays = (int)$plan['total_batches'];
+                    if ($override === null) {
+                        $override = (float)$plan['total_fee'];
+                    }
+                    if (!$reason) {
+                        $reason = "Course Continuation Package ({$plan['label']})";
+                    }
+                    if (!$overrideReason) {
+                        $overrideReason = "Course Continuation Package ({$plan['label']})";
+                    }
+                }
+            }
+            create_extension($id, $extDays, $reason, current_user()['id'], $override, $overrideReason);
+            if ($extType === 'package' && !empty($pkgDays)) {
+                $pdo->prepare("UPDATE students SET course_duration_days = COALESCE(course_duration_days, 45) + ?, course_total_batches = COALESCE(course_total_batches, 39) + ? WHERE id = ?")
+                    ->execute([$pkgDays, $extDays, $id]);
+            }
             flash('success', 'Extension added and invoice generated.');
         } elseif ($action === 'delete_extension') {
             if (!has_permission('students.extend')) {
@@ -64,8 +88,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($invoice) {
                 $pdo->prepare("DELETE FROM invoices WHERE id = ?")->execute([$invoice['id']]);
             }
-            $pdo->prepare("UPDATE students SET final_expiry_date = DATE_SUB(final_expiry_date, INTERVAL ? DAY) WHERE id = ?")
-                ->execute([$ext['extension_days'], $id]);
+            if (!empty($ext['old_expiry_date']) && !empty($ext['new_expiry_date']) && ($student['final_expiry_date'] ?? '') === $ext['new_expiry_date']) {
+                $pdo->prepare("UPDATE students SET final_expiry_date = ?, updated_at = NOW() WHERE id = ?")
+                    ->execute([$ext['old_expiry_date'], $id]);
+            } else {
+                $pdo->prepare("UPDATE students SET final_expiry_date = DATE_SUB(final_expiry_date, INTERVAL ? DAY), updated_at = NOW() WHERE id = ?")
+                    ->execute([$ext['extension_days'], $id]);
+            }
             $pdo->prepare("DELETE FROM extensions WHERE id = ?")->execute([$extId]);
             $pdo->commit();
             flash('success', 'Extension deleted successfully.');
@@ -858,7 +887,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <?php endif; ?>
             <?php endif; ?>
 
-            <?php if (!$student['entry_date'] && $student['status'] !== 'cancelled' && has_permission('students.confirm_joining')):
+            <?php if (!$student['entry_date'] && $student['status'] !== 'draft' && ($student['form_status'] ?? 'draft') === 'confirmed' && $student['status'] !== 'cancelled' && has_permission('students.confirm_joining')):
                 $queuedBatchIds = array_map(static fn($q) => (int)$q['batch_id'], $queueRows);
                 $prefBatchId = (int)($student['preferred_batch_id'] ?? 0);
             ?>
@@ -902,9 +931,12 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </form>
             <?php endif; ?>
 
-            <?php if ($student['status'] === 'draft'): ?>
-            <div class="flash flash-info" style="margin: 16px 0 0;">
-                This form is a draft. Record the ₹500 form fee from the Payments page to confirm it and assign a Registration No.
+            <?php if ($student['status'] === 'draft' || ($student['form_status'] ?? 'draft') !== 'confirmed'): ?>
+            <div class="state-callout" style="margin: 16px 0 0; background: #EFF6FF; border-color: #BFDBFE; align-items: center;">
+                <div style="font-size: 13px; color: #1E3A8A;">
+                    <strong>₹500 Form Fee is compulsory</strong> before confirming joining. Collect the Form Fee first to move this student to the Waiting List.
+                </div>
+                <a href="<?= url('public/payments.php?student_id=' . (int)$id . '&stage=form_fee') ?>" class="btn btn-sm btn-primary">Collect ₹500 Form Fee &rarr;</a>
             </div>
             <?php endif; ?>
         </div>
@@ -935,6 +967,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
             $curStJoiningFee = !empty($student['joining_fee_amount']) ? (float)$student['joining_fee_amount'] : (float)get_setting('joining_fee', 3500);
             $curStSecondPay = !empty($student['second_payment_amount']) ? (float)$student['second_payment_amount'] : (float)get_setting('second_payment_amount', 4000);
             $curStTotalCourse = !empty($student['total_course_fee']) ? (float)$student['total_course_fee'] : ($curStFormFee + $curStJoiningFee + $curStSecondPay);
+            $totalExtFeeSum = 0.0;
+            foreach ($extensions as $exRow) {
+                $totalExtFeeSum += (float)$exRow['final_amount'];
+            }
             ?>
             <div style="background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                 <div style="display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12.5px;">
@@ -943,6 +979,9 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <span>1st Joining: <strong style="color: var(--primary);">₹<?= number_format($curStJoiningFee) ?></strong></span>
                     <span>2nd Payment: <strong style="color: var(--primary);">₹<?= number_format($curStSecondPay) ?></strong></span>
                     <span>Total Course Fee: <strong style="color: var(--success); font-size: 13.5px;">₹<?= number_format($curStTotalCourse) ?></strong></span>
+                    <?php if ($totalExtFeeSum > 0): ?>
+                        <span>+ Extensions: <strong style="color: var(--warning-hover);">₹<?= number_format($totalExtFeeSum) ?></strong> (Grand Total: <strong>₹<?= number_format($curStTotalCourse + $totalExtFeeSum) ?></strong>)</span>
+                    <?php endif; ?>
                 </div>
                 <?php if (has_permission('students.fees_edit')): ?>
                 <button type="button" class="btn btn-sm btn-secondary" style="padding: 3px 8px; font-size: 11.5px;" onclick="document.getElementById('editFeeModal').style.display='flex';">Edit</button>
@@ -1208,32 +1247,80 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </div>
 
             <?php if ($student['entry_date']): ?>
-            <div class="section-title">Add Extension</div>
-            <form method="post" class="row3">
+            <div class="section-title">Add Extension / Course Continuation</div>
+            <form method="post" class="row3" id="addExtensionForm">
                 <?= csrf_field() ?>
                 <input type="hidden" name="action" value="add_extension">
                 <div>
-                    <label>Extension Days *</label>
-                    <input type="number" name="extension_days" min="1" required>
+                    <label>Extension Type</label>
+                    <select name="extension_type" id="extTypeSelect" onchange="toggleExtensionType()">
+                        <option value="per_day">Per-Day Extension</option>
+                        <option value="package">Course Continuation Package (No Re-Join)</option>
+                    </select>
+                </div>
+                <div id="extPackageWrap" style="display: none;">
+                    <label>Select Continuation Plan *</label>
+                    <select name="package_course_days" id="extPackageSelect" onchange="applyExtensionPackage()">
+                        <?php foreach ($coursePlans as $cDays => $cp): ?>
+                            <option value="<?= (int)$cDays ?>" data-batches="<?= (int)$cp['total_batches'] ?>" data-fee="<?= (float)$cp['total_fee'] ?>" data-label="<?= e($cp['label']) ?>">
+                                <?= e($cp['label']) ?> (<?= (int)$cp['total_batches'] ?> Batches) &mdash; ₹<?= number_format($cp['total_fee'], 0) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div>
+                    <label>Extension Batches / Days *</label>
+                    <input type="number" name="extension_days" id="extDaysInput" min="1" required>
                 </div>
                 <div>
                     <label>Reason</label>
-                    <input type="text" name="reason">
+                    <input type="text" name="reason" id="extReasonInput">
                 </div>
                 <div>
                     <label>Current Rate</label>
                     <input type="text" disabled value="₹<?= $currentRate ? number_format($currentRate['per_day_charge'],2) : 'not set' ?>/day">
                 </div>
                 <div>
-                    <label>Manual Override Amount (optional)</label>
-                    <input type="number" step="1" name="override_amount">
+                    <label>Manual Override / Package Amount (₹)</label>
+                    <input type="number" step="1" name="override_amount" id="extOverrideAmountInput">
                 </div>
                 <div class="col-full">
                     <label>Override Reason (if amount overridden)</label>
-                    <input type="text" name="override_reason">
+                    <input type="text" name="override_reason" id="extOverrideReasonInput">
                 </div>
                 <div class="form-actions col-full"><button class="btn" type="submit">Add Extension &amp; Generate Invoice</button></div>
             </form>
+            <script>
+            function toggleExtensionType() {
+                var t = document.getElementById('extTypeSelect').value;
+                var pkgWrap = document.getElementById('extPackageWrap');
+                if (t === 'package') {
+                    pkgWrap.style.display = 'block';
+                    applyExtensionPackage();
+                } else {
+                    pkgWrap.style.display = 'none';
+                    document.getElementById('extDaysInput').readOnly = false;
+                    document.getElementById('extDaysInput').value = '';
+                    document.getElementById('extOverrideAmountInput').value = '';
+                    document.getElementById('extReasonInput').value = '';
+                    document.getElementById('extOverrideReasonInput').value = '';
+                }
+            }
+            function applyExtensionPackage() {
+                var sel = document.getElementById('extPackageSelect');
+                var opt = sel.options[sel.selectedIndex];
+                if (!opt) return;
+                var batches = opt.getAttribute('data-batches') || '39';
+                var fee = opt.getAttribute('data-fee') || '9500';
+                var label = opt.getAttribute('data-label') || '45 Days';
+                var daysInp = document.getElementById('extDaysInput');
+                daysInp.value = batches;
+                daysInp.readOnly = true;
+                document.getElementById('extOverrideAmountInput').value = fee;
+                document.getElementById('extReasonInput').value = 'Course Continuation Package (' + label + ' / ' + batches + ' Batches)';
+                document.getElementById('extOverrideReasonInput').value = 'Course Continuation Package (' + label + ' / ' + batches + ' Batches)';
+            }
+            </script>
             <?php else: ?>
             <p class="muted" style="margin: 14px 0 0;">Student must have joined (Entry Date set) before an extension can be added.</p>
             <?php endif; ?>

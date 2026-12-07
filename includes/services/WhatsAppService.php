@@ -555,33 +555,7 @@ class WhatsAppService
         }
 
         if ($config['student_template_name'] !== '') {
-            $components = [
-                [
-                    'type' => 'body',
-                    'parameters' => [
-                        ['type' => 'text', 'text' => $otpCode],
-                    ],
-                ],
-            ];
-            if ($config['student_template_is_auth']) {
-                $components[] = [
-                    'type' => 'button',
-                    'sub_type' => 'url',
-                    'index' => '0',
-                    'parameters' => [
-                        ['type' => 'text', 'text' => $otpCode],
-                    ],
-                ];
-            }
-
-            $payload = [
-                'type' => 'template',
-                'template' => [
-                    'name' => $config['student_template_name'],
-                    'language' => ['code' => $config['student_template_lang']],
-                    'components' => $components,
-                ],
-            ];
+            $payload = self::buildOtpTemplatePayload($config, $otpCode);
         } else {
             $greeting = $studentName !== '' ? "નમસ્તે {$studentName}," : "નમસ્તે,";
 
@@ -603,20 +577,7 @@ class WhatsAppService
             ];
         }
 
-        $res = self::sendMetaMessage($toPhone, $payload, $config);
-        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
-            $payload['template']['language']['code'] = 'en_US';
-            $res = self::sendMetaMessage($toPhone, $payload, $config);
-        }
-        try {
-            log_audit('whatsapp', null, 'student_fee_receipt', null, [
-                'to' => self::maskPhone($toPhone),
-                'template' => $templateName,
-                'success' => $res['success'] ?? false,
-                'error' => $res['error'] ?? null,
-            ]);
-        } catch (Throwable $e) {}
-        return $res;
+        return self::dispatchLoginOtpPayload($toPhone, $payload, $config, 'student_login_otp');
     }
 
     /**
@@ -633,33 +594,7 @@ class WhatsAppService
         }
 
         if ($config['student_template_name'] !== '') {
-            $components = [
-                [
-                    'type' => 'body',
-                    'parameters' => [
-                        ['type' => 'text', 'text' => $otpCode],
-                    ],
-                ],
-            ];
-            if ($config['student_template_is_auth']) {
-                $components[] = [
-                    'type' => 'button',
-                    'sub_type' => 'url',
-                    'index' => '0',
-                    'parameters' => [
-                        ['type' => 'text', 'text' => $otpCode],
-                    ],
-                ];
-            }
-
-            $payload = [
-                'type' => 'template',
-                'template' => [
-                    'name' => $config['student_template_name'],
-                    'language' => ['code' => $config['student_template_lang']],
-                    'components' => $components,
-                ],
-            ];
+            $payload = self::buildOtpTemplatePayload($config, $otpCode);
         } else {
             $textBody = "🔐 *Devangi Classes - Super Admin Login*\n"
                 . "----------------------------------------\n"
@@ -679,13 +614,52 @@ class WhatsAppService
             ];
         }
 
+        return self::dispatchLoginOtpPayload($toPhone, $payload, $config, 'super_admin_login_otp');
+    }
+
+    private static function buildOtpTemplatePayload(array $config, string $otpCode): array
+    {
+        $components = [
+            [
+                'type' => 'body',
+                'parameters' => [
+                    ['type' => 'text', 'text' => $otpCode],
+                ],
+            ],
+        ];
+        if ($config['student_template_is_auth']) {
+            $components[] = [
+                'type' => 'button',
+                'sub_type' => 'url',
+                'index' => '0',
+                'parameters' => [
+                    ['type' => 'text', 'text' => $otpCode],
+                ],
+            ];
+        }
+
+        return [
+            'type' => 'template',
+            'template' => [
+                'name' => $config['student_template_name'],
+                'language' => ['code' => $config['student_template_lang']],
+                'components' => $components,
+            ],
+        ];
+    }
+
+    private static function dispatchLoginOtpPayload(string $toPhone, array $payload, array $config, string $auditAction): array
+    {
+        $templateName = $payload['type'] === 'template' ? ($config['student_template_name'] ?: 'template') : 'text';
+        $lang = (string)($config['student_template_lang'] ?? '');
+
         $res = self::sendMetaMessage($toPhone, $payload, $config);
-        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
+        if (empty($res['success']) && $payload['type'] === 'template' && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
             $payload['template']['language']['code'] = 'en_US';
             $res = self::sendMetaMessage($toPhone, $payload, $config);
         }
         try {
-            log_audit('whatsapp', null, 'student_fee_receipt', null, [
+            log_audit('whatsapp', null, $auditAction, null, [
                 'to' => self::maskPhone($toPhone),
                 'template' => $templateName,
                 'success' => $res['success'] ?? false,
@@ -909,8 +883,12 @@ class WhatsAppService
             return ['success' => false, 'error' => 'WhatsApp disabled or empty student mobile.'];
         }
 
-        $templateName = trim((string)env('WA_STUDENT_FEE_TEMPLATE', 'student_fee_receipt')) ?: 'student_fee_receipt';
-        $lang = trim((string)env('WA_STUDENT_FEE_TEMPLATE_LANG', $config['template_lang'] ?? 'en')) ?: 'en';
+        $tpl = self::getStudentTemplateSetting('fee_receipt', 'WA_STUDENT_FEE_TEMPLATE', 'student_fee_receipt');
+        if (!$tpl['enabled']) {
+            return ['success' => false, 'skipped' => true, 'error' => 'Template disabled in settings.'];
+        }
+        $templateName = $tpl['name'];
+        $lang = $tpl['lang'];
 
         $studentName = self::sanitizeTemplateText((string)($details['student_name'] ?? 'Student'));
         $amountStr = self::sanitizeTemplateText(self::formatRupeesClean((float)($details['amount'] ?? 0)));
@@ -1023,5 +1001,259 @@ class WhatsAppService
             ]);
         } catch (Throwable $e) {}
         return $res;
+    }
+
+    /**
+     * Shared helper to send any Meta WhatsApp Utility Template to a student with optional PDF document header.
+     */
+    private static function sendStudentTemplate(
+        string $toPhone,
+        string $templateName,
+        string $lang,
+        array $bodyTexts,
+        ?array $documentHeader,
+        string $auditAction
+    ): array {
+        $config = self::getConfig();
+        if (empty($config['enabled']) || trim($toPhone) === '') {
+            return ['success' => false, 'error' => 'WhatsApp disabled or empty student mobile.'];
+        }
+
+        $components = [];
+        if ($documentHeader !== null) {
+            $components[] = [
+                'type' => 'header',
+                'parameters' => [
+                    [
+                        'type' => 'document',
+                        'document' => $documentHeader,
+                    ],
+                ],
+            ];
+        }
+
+        $params = [];
+        foreach ($bodyTexts as $txt) {
+            $params[] = [
+                'type' => 'text',
+                'text' => self::sanitizeTemplateText((string)$txt),
+            ];
+        }
+        $components[] = [
+            'type' => 'body',
+            'parameters' => $params,
+        ];
+
+        $payload = [
+            'type' => 'template',
+            'template' => [
+                'name' => $templateName,
+                'language' => ['code' => $lang],
+                'components' => $components,
+            ],
+        ];
+
+        $res = self::sendMetaMessage($toPhone, $payload, $config);
+        if (empty($res['success']) && $lang === 'en' && stripos((string)($res['error'] ?? ''), 'translation') !== false) {
+            $payload['template']['language']['code'] = 'en_US';
+            $res = self::sendMetaMessage($toPhone, $payload, $config);
+        }
+
+        try {
+            log_audit('whatsapp', null, $auditAction, null, [
+                'to' => self::maskPhone($toPhone),
+                'template' => $templateName,
+                'success' => $res['success'] ?? false,
+                'error' => $res['error'] ?? null,
+            ]);
+        } catch (Throwable $e) {}
+
+        return $res;
+    }
+
+    /**
+     * Resolve template name from DB setting -> env -> default, and check if enabled.
+     */
+    public static function getStudentTemplateSetting(string $key, string $envKey, string $defaultName): array
+    {
+        $enabled = get_setting("wa_tpl_{$key}_enabled", '1') === '1';
+        $dbName = trim((string)get_setting("wa_tpl_{$key}_name", ''));
+        $envName = trim((string)env($envKey, ''));
+        $name = $dbName !== '' ? $dbName : ($envName !== '' ? $envName : $defaultName);
+        $lang = trim((string)get_setting("wa_tpl_{$key}_lang", '')) ?: (trim((string)env('WA_TEMPLATE_LANG', 'en')) ?: 'en');
+        return ['enabled' => $enabled, 'name' => $name, 'lang' => $lang];
+    }
+
+    /**
+     * 1. Send Full Course Payment Complete notification (`student_payment_complete`).
+     */
+    public static function sendStudentPaymentComplete(string $toPhone, array $details): array
+    {
+        $tpl = self::getStudentTemplateSetting('payment_complete', 'WA_PAYMENT_COMPLETE_TEMPLATE', 'student_payment_complete');
+        if (!$tpl['enabled']) {
+            return ['success' => false, 'skipped' => true, 'error' => 'Template disabled in settings.'];
+        }
+        return self::sendStudentTemplate($toPhone, $tpl['name'], $tpl['lang'], [
+            $details['student_name'] ?? 'Student',
+            self::formatRupeesClean((float)($details['total_paid'] ?? 0)),
+            $details['receipt_no'] ?? '-',
+            $details['batch_name'] ?? 'Regular Batch',
+            $details['app_url'] ?? 'https://devangistudent.com/public/student/fees.php',
+        ], null, 'student_payment_complete');
+    }
+
+    /**
+     * 2. Send Final Entry Date Confirmed + Day-1 Items & 1st Due Fee (`student_entry_confirmed`).
+     */
+    public static function sendStudentEntryConfirmed(string $toPhone, array $details): array
+    {
+        $tpl = self::getStudentTemplateSetting('entry_confirmed', 'WA_ENTRY_CONFIRMED_TEMPLATE', 'student_entry_confirmed');
+        if (!$tpl['enabled']) {
+            return ['success' => false, 'skipped' => true, 'error' => 'Template disabled in settings.'];
+        }
+        $defaultItems = trim((string)get_setting('wa_first_day_items', 'Pen, Pencil, Notebook, Measuring Tape, Scissors'));
+        return self::sendStudentTemplate($toPhone, $tpl['name'], $tpl['lang'], [
+            $details['student_name'] ?? 'Student',
+            $details['registration_no'] ?? '-',
+            $details['batch_name'] ?? 'Regular Batch',
+            $details['entry_date'] ?? '-',
+            $details['first_day_items'] ?? ($defaultItems !== '' ? $defaultItems : 'Pen, Pencil, Notebook'),
+            $details['first_due_fee'] ?? self::formatRupeesClean((float)($details['joining_fee_due'] ?? 0)),
+        ], null, 'student_entry_confirmed');
+    }
+
+    /**
+     * 3. Send 2nd Due Course Fee Reminder (`student_second_due_reminder`).
+     */
+    public static function sendStudentSecondDueReminder(string $toPhone, array $details): array
+    {
+        $tpl = self::getStudentTemplateSetting('second_due', 'WA_SECOND_DUE_TEMPLATE', 'student_second_due_reminder');
+        if (!$tpl['enabled']) {
+            return ['success' => false, 'skipped' => true, 'error' => 'Template disabled in settings.'];
+        }
+        return self::sendStudentTemplate($toPhone, $tpl['name'], $tpl['lang'], [
+            $details['student_name'] ?? 'Student',
+            $details['registration_no'] ?? '-',
+            self::formatRupeesClean((float)($details['due_amount'] ?? 0)),
+            $details['due_date'] ?? '-',
+            $details['batch_name'] ?? 'Regular Batch',
+        ], null, 'student_second_due_reminder');
+    }
+
+    /**
+     * 4. Send Course Completion + Certificate PDF (`student_course_completed`).
+     */
+    public static function sendStudentCourseCompleted(string $toPhone, array $details): array
+    {
+        $tpl = self::getStudentTemplateSetting('course_completed', 'WA_COURSE_COMPLETED_TEMPLATE', 'student_course_completed');
+        if (!$tpl['enabled']) {
+            return ['success' => false, 'skipped' => true, 'error' => 'Template disabled in settings.'];
+        }
+        $docHeader = null;
+        if (!empty($details['certificate_pdf_url'])) {
+            $docHeader = [
+                'link' => (string)$details['certificate_pdf_url'],
+                'filename' => (string)($details['certificate_filename'] ?? 'Course_Certificate.pdf'),
+            ];
+        }
+        return self::sendStudentTemplate($toPhone, $tpl['name'], $tpl['lang'], [
+            $details['student_name'] ?? 'Student',
+            $details['batch_name'] ?? 'Sewing & Tailoring Course',
+            $details['certificate_no'] ?? '-',
+            $details['duration_text'] ?? '-',
+            $details['app_url'] ?? 'https://devangistudent.com/public/student/login.php',
+        ], $docHeader, 'student_course_completed');
+    }
+
+    /**
+     * 5. Send 3-Days-Left Course Extension Reminder (`student_extension_reminder`).
+     */
+    public static function sendStudentExtensionReminder(string $toPhone, array $details): array
+    {
+        $tpl = self::getStudentTemplateSetting('extension_reminder', 'WA_EXTENSION_REMINDER_TEMPLATE', 'student_extension_reminder');
+        if (!$tpl['enabled']) {
+            return ['success' => false, 'skipped' => true, 'error' => 'Template disabled in settings.'];
+        }
+        return self::sendStudentTemplate($toPhone, $tpl['name'], $tpl['lang'], [
+            $details['student_name'] ?? 'Student',
+            $details['batch_name'] ?? 'Regular Batch',
+            $details['end_date'] ?? '-',
+            $details['days_left'] ?? '3 Days',
+        ], null, 'student_extension_reminder');
+    }
+
+    /**
+     * Metadata & exact Meta Business Manager copy-paste definitions for all 5 student templates.
+     */
+    public static function getStudentTemplateDefinitions(): array
+    {
+        return [
+            [
+                'key' => 'fee_receipt',
+                'title' => '0. Fee Payment Receipt (Every Payment)',
+                'trigger' => 'Automatic on every fee payment (Form Fee, Joining Fee, 2nd Due, Extension)',
+                'default_name' => 'student_fee_receipt',
+                'env_key' => 'WA_STUDENT_FEE_TEMPLATE',
+                'category' => 'UTILITY',
+                'header' => 'NONE',
+                'body' => "Hello {{1}},\n\nYour fee payment of {{2}} has been received.\n\nReceipt No: {{3}}\nBatch: {{4}}\nPayment For: {{5}}\nTotal Fee: {{6}}\nTotal Paid: {{7}}\nRemaining Balance: {{8}}\nReceived By: {{9}}\n\nView receipt & ledger: {{10}}\n\nThank you,\nDevangi Sewing Classes",
+                'variables' => ['{{1}} Student Name', '{{2}} Amount Paid', '{{3}} Receipt No', '{{4}} Batch Name', '{{5}} Stage & Mode', '{{6}} Total Fee', '{{7}} Total Paid', '{{8}} Remaining Balance', '{{9}} Received By & Time', '{{10}} Student Fees URL'],
+            ],
+            [
+                'key' => 'payment_complete',
+                'title' => '1. Payment Complete (Full Course Fee Paid)',
+                'trigger' => 'Automatic when remaining balance becomes ₹0 on fee payment',
+                'default_name' => 'student_payment_complete',
+                'env_key' => 'WA_PAYMENT_COMPLETE_TEMPLATE',
+                'category' => 'UTILITY',
+                'header' => 'NONE',
+                'body' => "Hello {{1}},\n\nCongratulations! Your full course fee payment of {{2}} has been completed.\n\nLatest Receipt: {{3}}\nBatch: {{4}}\nStatus: Paid in Full (No Pending Dues)\n\nView your fee statement anytime: {{5}}\n\nThank you,\nDevangi Sewing Classes",
+                'variables' => ['{{1}} Student Name', '{{2}} Total Paid (₹8,000/-)', '{{3}} Receipt No', '{{4}} Batch Name', '{{5}} Student Fees URL'],
+            ],
+            [
+                'key' => 'entry_confirmed',
+                'title' => '2. Entry Date Confirmed (Waiting List -> Batch Joined)',
+                'trigger' => 'Automatic when Confirm Joining sets the final Entry Date',
+                'default_name' => 'student_entry_confirmed',
+                'env_key' => 'WA_ENTRY_CONFIRMED_TEMPLATE',
+                'category' => 'UTILITY',
+                'header' => 'NONE',
+                'body' => "Hello {{1}},\n\nYour seat is confirmed! Your final joining details are:\n\nReg. No: {{2}}\nBatch: {{3}}\nFinal Entry Date: {{4}}\n\nPlease bring these items on Day 1: {{5}}\n1st Due (Joining Fee): {{6}}\n\nSee you in class!\nDevangi Sewing Classes",
+                'variables' => ['{{1}} Student Name', '{{2}} Reg No', '{{3}} Batch Name & Time', '{{4}} Final Entry Date', '{{5}} Day-1 Items', '{{6}} 1st Due Fee'],
+            ],
+            [
+                'key' => 'second_due',
+                'title' => '3. Course Fee Reminder (2nd Due Installment)',
+                'trigger' => 'Automatic daily cron when 2nd installment is due',
+                'default_name' => 'student_second_due_reminder',
+                'env_key' => 'WA_SECOND_DUE_TEMPLATE',
+                'category' => 'UTILITY',
+                'header' => 'NONE',
+                'body' => "Hello {{1}},\n\nThis is a friendly reminder for your 2nd Course Fee installment.\n\nReg. No: {{2}}\nPending 2nd Due: {{3}}\nDue Date: {{4}}\nBatch: {{5}}\n\nPlease submit your fee at the class counter on time.\n\nThank you,\nDevangi Sewing Classes",
+                'variables' => ['{{1}} Student Name', '{{2}} Reg No', '{{3}} Pending Amount', '{{4}} Due Date', '{{5}} Batch Name'],
+            ],
+            [
+                'key' => 'course_completed',
+                'title' => '4. Course Completion + Certificate PDF',
+                'trigger' => 'Automatic when student is marked Course Completed',
+                'default_name' => 'student_course_completed',
+                'env_key' => 'WA_COURSE_COMPLETED_TEMPLATE',
+                'category' => 'UTILITY',
+                'header' => 'DOCUMENT (PDF)',
+                'body' => "Congratulations {{1}}!\n\nYou have successfully completed your {{2}} course at Devangi Sewing Classes.\n\nCertificate No: {{3}}\nDuration: {{4}}\n\nYour official Course Completion Certificate PDF is attached with this message.\nStudent Portal: {{5}}\n\nWishing you great success!",
+                'variables' => ['Header: Certificate PDF', '{{1}} Student Name', '{{2}} Batch/Course Name', '{{3}} Certificate No', '{{4}} Start - End Date', '{{5}} Portal URL'],
+            ],
+            [
+                'key' => 'extension_reminder',
+                'title' => '5. 3 Days Left - Course Extension Reminder',
+                'trigger' => 'Automatic daily cron when 3 days remain before course end date',
+                'default_name' => 'student_extension_reminder',
+                'env_key' => 'WA_EXTENSION_REMINDER_TEMPLATE',
+                'category' => 'UTILITY',
+                'header' => 'NONE',
+                'body' => "Hello {{1}},\n\nReminder: Only {{4}} are remaining in your {{2}} course (ending on {{3}}).\n\nIf you wish to extend your course, please speak with our class staff before your last day.\n\nThank you,\nDevangi Sewing Classes",
+                'variables' => ['{{1}} Student Name', '{{2}} Batch Name', '{{3}} Course End Date', '{{4}} Days Left (3 Days)'],
+            ],
+        ];
     }
 }

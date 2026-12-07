@@ -153,6 +153,42 @@ class StudentService
             ]);
 
             $pdo->commit();
+
+            // Send Course Completion WhatsApp with Certificate PDF + Push Notification (non-blocking)
+            try {
+                require_once __DIR__ . '/WhatsAppService.php';
+                require_once __DIR__ . '/CertificatePdfService.php';
+                require_once __DIR__ . '/WebPushService.php';
+
+                $stMobile = trim((string)($student['student_mobile'] ?? ''));
+                $stName = trim((string)($student['name'] ?? 'Student'));
+                $certNo = 'DSC-CERT-' . str_pad((string)$id, 5, '0', STR_PAD_LEFT);
+                $batchName = trim((string)($student['batch_name'] ?? 'Sewing & Tailoring Course'));
+                $startFmt = !empty($student['entry_date']) ? date('d-M-Y', strtotime($student['entry_date'])) : '-';
+                $endFmt = !empty($student['final_expiry_date']) ? date('d-M-Y', strtotime($student['final_expiry_date'])) : date('d-M-Y');
+                $regClean = preg_replace('/[^A-Za-z0-9_-]/', '', (string)($student['registration_no'] ?: $certNo));
+
+                if ($stMobile !== '') {
+                    WhatsAppService::sendStudentCourseCompleted($stMobile, [
+                        'student_name' => $stName,
+                        'batch_name' => $batchName,
+                        'certificate_no' => $certNo,
+                        'duration_text' => "{$startFmt} to {$endFmt}",
+                        'certificate_pdf_url' => CertificatePdfService::getPublicPdfUrl($id),
+                        'certificate_filename' => "Certificate_{$regClean}.pdf",
+                        'app_url' => 'https://devangistudent.com/public/student/login.php',
+                    ]);
+                }
+
+                WebPushService::sendToStudent(
+                    $id,
+                    '🎓 કોર્સ પૂર્ણ થયો! (Course Completed)',
+                    "અભિનંદન {$stName}! તમારું સર્ટિફિકેટ પોર્ટલ પર ઉપલબ્ધ છે.",
+                    '/public/student/certificate.php'
+                );
+            } catch (Throwable $notifyErr) {
+                // Keep course completion non-blocking
+            }
         } catch (Throwable $e) {
             $pdo->rollBack();
             throw $e;

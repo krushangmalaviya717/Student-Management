@@ -5,6 +5,7 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/services/WhatsAppService.php';
+require_once __DIR__ . '/../includes/services/PaymentService.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
@@ -45,6 +46,10 @@ try {
     $referenceNo = trim((string)($data['reference_no'] ?? ''));
     $notes = trim((string)($data['notes'] ?? ''));
     $context = trim((string)($data['context'] ?? 'payment'));
+    $scope = in_array($context, ['delete_payment', 'delete_manual_receipt'], true) ? 'payment_delete' : 'payment';
+    if (PaymentService::getAuthMode($scope) === 'password') {
+        throw new InvalidArgumentException('WhatsApp OTP is currently disabled for this action in Settings (Login Password mode is active).');
+    }
     $batchName = trim((string)($data['batch_name'] ?? ''));
     $remainingAmount = isset($data['remaining_amount']) && is_numeric($data['remaining_amount']) ? (float)$data['remaining_amount'] : null;
 

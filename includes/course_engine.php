@@ -33,6 +33,9 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
     try {
         $student = get_student($studentId);
         if (!$student) throw new RuntimeException('Student not found.');
+        if ($student['status'] === 'draft' || ($student['form_status'] ?? 'draft') !== 'confirmed') {
+            throw new RuntimeException('₹500 Form Fee must be paid before confirming joining.');
+        }
 
         // Capacity check on primary batch
         $batchCapacity = get_batch_capacity($batchId);
@@ -97,10 +100,13 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
             require_once __DIR__ . '/services/WhatsAppService.php';
             require_once __DIR__ . '/services/WebPushService.php';
 
-            $batchStmt = $pdo->prepare("SELECT name FROM batches WHERE id = ?");
+            $batchStmt = $pdo->prepare("SELECT name, start_time, end_time FROM batches WHERE id = ?");
             $batchStmt->execute([$batchId]);
             $batchRow = $batchStmt->fetch(PDO::FETCH_ASSOC);
             $batchLabel = trim((string)($batchRow['name'] ?? 'Regular Batch'));
+            if (!empty($batchRow['start_time']) && !empty($batchRow['end_time'])) {
+                $batchLabel .= ' (' . date('h:i A', strtotime($batchRow['start_time'])) . ' - ' . date('h:i A', strtotime($batchRow['end_time'])) . ')';
+            }
 
             $stName = trim((string)($student['name'] ?? 'Student'));
             $stMobile = trim((string)($student['student_mobile'] ?? ''));
@@ -110,19 +116,17 @@ function confirm_joining(int $studentId, int $batchId, string $entryDate, int $u
             if ($stMobile !== '') {
                 require_once __DIR__ . '/services/PaymentService.php';
                 $ledger = PaymentService::getStudentFeeLedger($studentId);
-                $totalFee = (float)($ledger['total_fee_overall'] ?? ($ledger['total_course_fee'] ?? 0));
-                $totalPaid = (float)($ledger['total_paid_overall'] ?? ($ledger['total_paid'] ?? 0));
-                $totalDue = max(0, (float)($ledger['total_due_overall'] ?? ($ledger['total_due'] ?? 0)));
+                $joiningDue = max(0, (float)($ledger['joining_fee_due'] ?? 0));
+                $firstDueText = $joiningDue <= 0.01
+                    ? '₹0/- (Paid)'
+                    : WhatsAppService::formatRupeesClean($joiningDue);
 
-                WhatsAppService::sendStudentAdmissionConfirmation($stMobile, [
+                WhatsAppService::sendStudentEntryConfirmed($stMobile, [
                     'student_name' => $stName,
-                    'registration_no' => trim((string)($student['registration_no'] ?? '-')),
+                    'registration_no' => trim((string)($student['registration_no'] ?: ($student['form_no'] ?? '-'))),
                     'batch_name' => $batchLabel,
-                    'admission_status' => "Batch Joined ({$startFormatted} to {$endFormatted})",
-                    'total_fee' => $totalFee,
-                    'paid_fee' => $totalPaid,
-                    'pending_fee' => $totalDue,
-                    'app_url' => 'https://devangistudent.com/public/student/login.php',
+                    'entry_date' => $startFormatted,
+                    'first_due_fee' => $firstDueText,
                 ]);
             }
 

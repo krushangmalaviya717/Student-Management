@@ -149,6 +149,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             log_audit('settings', null, 'update_numbering', null, $_POST);
             flash('success', 'Document numbering prefixes updated.');
 
+        } elseif ($action === 'update_auth_modes') {
+            $payMode = trim((string)($_POST['auth_mode_payment'] ?? 'otp'));
+            if (!in_array($payMode, ['otp', 'password', 'both'], true)) $payMode = 'otp';
+
+            $delMode = trim((string)($_POST['auth_mode_payment_delete'] ?? 'otp'));
+            if (!in_array($delMode, ['otp', 'password', 'both'], true)) $delMode = 'otp';
+
+            $chgMode = trim((string)($_POST['auth_mode_change_password'] ?? 'otp'));
+            if (!in_array($chgMode, ['otp', 'password'], true)) $chgMode = 'otp';
+
+            set_setting('auth_mode_payment', $payMode, $uid, 'security');
+            set_setting('auth_mode_payment_delete', $delMode, $uid, 'security');
+            set_setting('auth_mode_change_password', $chgMode, $uid, 'security');
+
+            log_audit('settings', null, 'update_auth_modes', null, [
+                'auth_mode_payment' => $payMode,
+                'auth_mode_payment_delete' => $delMode,
+                'auth_mode_change_password' => $chgMode,
+                'updated_by' => $uid,
+            ]);
+            flash('success', 'OTP & Password verification modes updated successfully.');
+
         } elseif ($action === 'update_whatsapp') {
             $waKeys = ['wa_otp_enabled', 'wa_otp_mobile_1', 'wa_otp_mobile_2'];
             foreach ($waKeys as $key) {
@@ -172,6 +194,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ], $uid);
             $nums = implode(' & ', $res['masked_numbers']);
             flash('success', "Test WhatsApp OTP sent successfully to {$nums}.");
+
+        } elseif ($action === 'update_whatsapp_templates') {
+            $itemsText = trim((string)($_POST['wa_first_day_items'] ?? ''));
+            set_setting('wa_first_day_items', $itemsText !== '' ? $itemsText : 'Pen, Pencil, Notebook, Measuring Tape, Scissors', $uid, 'whatsapp');
+
+            foreach (WhatsAppService::getStudentTemplateDefinitions() as $def) {
+                $k = $def['key'];
+                $enabledVal = isset($_POST["wa_tpl_{$k}_enabled"]) ? '1' : '0';
+                $nameVal = trim((string)($_POST["wa_tpl_{$k}_name"] ?? ''));
+                $langVal = trim((string)($_POST["wa_tpl_{$k}_lang"] ?? 'en')) ?: 'en';
+                set_setting("wa_tpl_{$k}_enabled", $enabledVal, $uid, 'whatsapp');
+                set_setting("wa_tpl_{$k}_name", $nameVal !== '' ? $nameVal : $def['default_name'], $uid, 'whatsapp');
+                set_setting("wa_tpl_{$k}_lang", $langVal, $uid, 'whatsapp');
+            }
+            log_audit('settings', null, 'update_whatsapp_templates', null, ['updated_by' => $uid]);
+            flash('success', 'Student WhatsApp template settings saved successfully.');
         }
 
         redirect('public/settings.php?tab=' . $postTab);
@@ -747,6 +785,60 @@ require_once __DIR__ . '/../includes/layout_header.php';
 <!-- ==================== TAB 6: WHATSAPP META CLOUD API & OTP ==================== -->
 <?php if (in_array('whatsapp', $accessibleTabs, true)): ?>
 <div class="settings-tab-pane <?= $activeTab === 'whatsapp' ? 'active' : '' ?>" id="tab-whatsapp">
+    <div class="card" style="margin-bottom: 20px;">
+        <div class="card-header-bar">
+            <div>
+                <h2>OTP &amp; Password Verification Controls</h2>
+                <p class="muted" style="margin: 2px 0 0; font-size: 12.5px;">Choose where to require Owner WhatsApp OTP vs. the logged-in Staff/Admin's Login Password (to reduce WhatsApp OTP messages).</p>
+            </div>
+            <span class="badge badge-primary">Save Messages</span>
+        </div>
+
+        <?php
+        $curPayMode = $s['auth_mode_payment'] ?? 'otp';
+        $curDelMode = $s['auth_mode_payment_delete'] ?? 'otp';
+        $curChgMode = $s['auth_mode_change_password'] ?? 'otp';
+        ?>
+        <form method="post" class="row3">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="update_auth_modes">
+            <input type="hidden" name="active_tab" value="whatsapp">
+
+            <div class="form-group">
+                <label for="auth_mode_payment">Payment Collection &amp; Manual Receipt *</label>
+                <select id="auth_mode_payment" name="auth_mode_payment">
+                    <option value="otp" <?= $curPayMode === 'otp' ? 'selected' : '' ?>>WhatsApp OTP Only</option>
+                    <option value="password" <?= $curPayMode === 'password' ? 'selected' : '' ?>>Login Password Only (No OTP)</option>
+                    <option value="both" <?= $curPayMode === 'both' ? 'selected' : '' ?>>Both (Password or WhatsApp OTP)</option>
+                </select>
+                <small class="muted" style="display:block;margin-top:4px;">Uses the logged-in staff/admin's login password when Password is active.</small>
+            </div>
+
+            <div class="form-group">
+                <label for="auth_mode_payment_delete">Delete / Cancel Payment Receipt *</label>
+                <select id="auth_mode_payment_delete" name="auth_mode_payment_delete">
+                    <option value="otp" <?= $curDelMode === 'otp' ? 'selected' : '' ?>>WhatsApp OTP Only</option>
+                    <option value="password" <?= $curDelMode === 'password' ? 'selected' : '' ?>>Login Password Only (No OTP)</option>
+                    <option value="both" <?= $curDelMode === 'both' ? 'selected' : '' ?>>Both (Password or WhatsApp OTP)</option>
+                </select>
+                <small class="muted" style="display:block;margin-top:4px;">Controls authorization when deleting/reverting a receipt.</small>
+            </div>
+
+            <div class="form-group">
+                <label for="auth_mode_change_password">Change Own Password *</label>
+                <select id="auth_mode_change_password" name="auth_mode_change_password">
+                    <option value="otp" <?= $curChgMode === 'otp' ? 'selected' : '' ?>>Current Password + Owner WhatsApp OTP</option>
+                    <option value="password" <?= $curChgMode === 'password' ? 'selected' : '' ?>>Current Password Only (No OTP)</option>
+                </select>
+                <small class="muted" style="display:block;margin-top:4px;">Whether users need Owner WhatsApp OTP to change their password.</small>
+            </div>
+
+            <div class="form-actions col-full" style="margin-top: 4px; justify-content: flex-end;">
+                <button class="btn" type="submit">Save Verification Controls</button>
+            </div>
+        </form>
+    </div>
+
     <div class="card">
         <div class="card-header-bar">
             <div>
@@ -792,6 +884,71 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <button type="submit" class="btn btn-secondary btn-sm">
                 Send Test OTP
             </button>
+        </form>
+    </div>
+
+    <!-- Student Automated WhatsApp Templates (Meta Cloud API) -->
+    <div class="card" style="margin-top: 20px;">
+        <div class="card-header">
+            <div>
+                <h2>Automated Student WhatsApp Templates (Meta API)</h2>
+                <p class="card-sub">Create &amp; approve these 5 Utility templates in Meta Business Manager, then match their names here.</p>
+            </div>
+            <span class="badge badge-blue">5 Auto Templates</span>
+        </div>
+
+        <form method="post">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="update_whatsapp_templates">
+            <input type="hidden" name="active_tab" value="whatsapp">
+
+            <div class="form-group" style="margin-bottom: 18px;">
+                <label for="wa_first_day_items">Day-1 Items to Bring (Used in Entry Date Confirmed Template)</label>
+                <input type="text" id="wa_first_day_items" name="wa_first_day_items" value="<?= e($s['wa_first_day_items'] ?? 'Pen, Pencil, Notebook, Measuring Tape, Scissors') ?>" placeholder="e.g. Pen, Pencil, Notebook, Measuring Tape, Scissors">
+            </div>
+
+            <div style="display: grid; gap: 14px;">
+                <?php foreach (WhatsAppService::getStudentTemplateDefinitions() as $def):
+                    $k = $def['key'];
+                    $isEnabled = ($s["wa_tpl_{$k}_enabled"] ?? '1') === '1';
+                    $tplName = $s["wa_tpl_{$k}_name"] ?? $def['default_name'];
+                    $tplLang = $s["wa_tpl_{$k}_lang"] ?? 'en';
+                ?>
+                <div style="border: 1px solid var(--border); border-radius: 10px; padding: 14px; background: var(--bg);">
+                    <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;">
+                        <div>
+                            <strong style="font-size: 14px;"><?= e($def['title']) ?></strong>
+                            <div class="muted" style="font-size: 12px;"><?= e($def['trigger']) ?> &bull; Category: <code><?= e($def['category']) ?></code> &bull; Header: <code><?= e($def['header']) ?></code></div>
+                        </div>
+                        <label class="checkbox-label" style="margin: 0;">
+                            <input type="checkbox" name="wa_tpl_<?= e($k) ?>_enabled" value="1" <?= $isEnabled ? 'checked' : '' ?>>
+                            <span>Enabled</span>
+                        </label>
+                    </div>
+
+                    <div class="row2" style="gap: 10px; margin-bottom: 10px;">
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label style="font-size: 12px;">Meta Template Name</label>
+                            <input type="text" name="wa_tpl_<?= e($k) ?>_name" value="<?= e($tplName) ?>" placeholder="<?= e($def['default_name']) ?>">
+                        </div>
+                        <div class="form-group" style="margin-bottom: 0;">
+                            <label style="font-size: 12px;">Language Code</label>
+                            <input type="text" name="wa_tpl_<?= e($k) ?>_lang" value="<?= e($tplLang) ?>" placeholder="en">
+                        </div>
+                    </div>
+
+                    <details>
+                        <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--primary);">View Meta Business Manager Template Text &amp; Variables</summary>
+                        <pre style="margin: 8px 0 6px; padding: 10px; background: #fff; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; white-space: pre-wrap; font-family: inherit;"><?= e($def['body']) ?></pre>
+                        <div class="muted" style="font-size: 11.5px;">Variables: <?= e(implode(' | ', $def['variables'])) ?></div>
+                    </details>
+                </div>
+                <?php endforeach; ?>
+            </div>
+
+            <div class="form-actions" style="margin-top: 16px; justify-content: flex-end;">
+                <button class="btn" type="submit">Save Template Settings</button>
+            </div>
         </form>
     </div>
 </div>

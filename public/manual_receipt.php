@@ -757,14 +757,13 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     <input type="text" id="delManualReason" name="delete_reason" required placeholder="e.g. Duplicate entry or incorrect amount">
                 </div>
 
-                <div class="form-group" style="margin-bottom: 0;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                        <label for="delManualPin" style="margin-bottom:0;">Owner WhatsApp OTP *</label>
-                        <button type="button" id="delManualSendOtpBtn" class="btn btn-sm btn-secondary" onclick="sendDeleteManualOtp()">Send OTP</button>
-                    </div>
-                    <div id="delManualOtpStatus" style="display:none;font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px;margin-bottom:8px;"></div>
-                    <input type="text" id="delManualPin" name="secret_pin" required maxlength="6" pattern="\d{6}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" placeholder="6-digit Owner WhatsApp OTP" style="font-weight:700;letter-spacing:4px;text-align:center;" autocomplete="off">
-                </div>
+                <?php
+                $delAuthSendFn = 'sendDeleteManualOtp()';
+                $delAuthInputId = 'delManualPin';
+                $delAuthSendBtnId = 'delManualSendOtpBtn';
+                $delAuthStatusId = 'delManualOtpStatus';
+                include __DIR__ . '/../includes/partials/delete_auth_field.php';
+                ?>
             </div>
 
             <div class="custom-modal-footer">
@@ -1037,7 +1036,13 @@ function validateManualReceipt() {
     }
     syncAuthSecret();
     const pin = document.getElementById('secretPinInput').value.trim();
-    if (!pin || pin.length < 6) {
+    if (window.currentAuthMode === 'password') {
+        if (!pin) {
+            alert('Please enter your login password.');
+            focusAuthInput();
+            return false;
+        }
+    } else if (!pin || pin.length < 6) {
         alert('Please enter the 6-digit Owner WhatsApp OTP.');
         focusAuthInput();
         return false;

@@ -2,11 +2,13 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/services/WhatsAppService.php';
+require_once __DIR__ . '/../includes/services/PaymentService.php';
 require_login();
 
 $user = current_user();
 $error = null;
 $success = null;
+$chgAuthMode = PaymentService::getAuthMode('change_password');
 $otpState = Session::get('_change_pwd_otp_sent');
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -15,6 +17,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         if ($action === 'send_owner_otp') {
+            if ($chgAuthMode === 'password') {
+                throw new InvalidArgumentException('Owner WhatsApp OTP is disabled for Change Password in Settings.');
+            }
             $res = WhatsAppService::sendPasswordResetOtpToAdmins(
                 $user,
                 $user['phone'] ?: ($user['email'] ?: $user['name']),
@@ -52,8 +57,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new InvalidArgumentException($strengthErr);
             }
 
-            // Require Owner WhatsApp OTP approval
-            WhatsAppService::verifyPasswordResetOtp((int)$user['id'], $otpCode);
+            if ($chgAuthMode === 'otp') {
+                // Require Owner WhatsApp OTP approval
+                WhatsAppService::verifyPasswordResetOtp((int)$user['id'], $otpCode);
+            }
 
             $pdo->prepare("UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?")
                 ->execute([password_hash($newPass, PASSWORD_DEFAULT), (int)$user['id']]);
@@ -91,14 +98,21 @@ require_once __DIR__ . '/../includes/layout_header.php';
     <div class="card-header-bar">
         <div>
             <h2>Change Password</h2>
-            <small class="muted">Changing your password requires your current password + Owner WhatsApp OTP approval.</small>
+            <small class="muted">
+                <?= $chgAuthMode === 'otp'
+                    ? 'Changing your password requires your current password + Owner WhatsApp OTP approval.'
+                    : 'Enter your current login password and choose a new strong password.' ?>
+            </small>
         </div>
-        <span class="badge badge-purple">Owner OTP Required</span>
+        <span class="badge <?= $chgAuthMode === 'otp' ? 'badge-purple' : 'badge-green' ?>">
+            <?= $chgAuthMode === 'otp' ? 'Owner OTP Required' : 'Password Only (No OTP)' ?>
+        </span>
     </div>
 
     <?php if ($success): ?><div class="flash flash-success"><?= e($success) ?></div><?php endif; ?>
     <?php if ($error): ?><div class="flash flash-error"><?= e($error) ?></div><?php endif; ?>
 
+    <?php if ($chgAuthMode === 'otp'): ?>
     <div style="background:var(--bg); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; margin-bottom:16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div style="font-size:12.5px;">
             <strong>Step 1:</strong> Request Approval OTP on Owner's WhatsApp
@@ -114,6 +128,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </button>
         </form>
     </div>
+    <?php endif; ?>
 
     <form method="post" autocomplete="off">
         <?= csrf_field() ?>
@@ -123,12 +138,14 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <label for="chg_current">Current Password *</label>
             <input type="password" id="chg_current" name="current_password" required maxlength="128" placeholder="Enter current password">
         </div>
+        <?php if ($chgAuthMode === 'otp'): ?>
         <div class="form-group">
             <label for="chg_otp">6-Digit Owner WhatsApp OTP *</label>
             <input type="text" id="chg_otp" name="otp_code" required maxlength="6" pattern="\d{6}" inputmode="numeric"
                    oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)"
                    placeholder="••••••" style="font-weight:700;letter-spacing:5px;text-align:center;">
         </div>
+        <?php endif; ?>
         <div class="form-group">
             <label for="chg_new">New Strong Password *</label>
             <input type="password" id="chg_new" name="new_password" required minlength="8" maxlength="128" placeholder="Min 8 chars, letters + numbers">
@@ -138,7 +155,7 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <input type="password" id="chg_confirm" name="confirm_password" required minlength="8" maxlength="128" placeholder="Re-enter new password">
         </div>
 
-        <button type="submit" class="btn btn-block">Verify Owner OTP &amp; Update Password</button>
+        <button type="submit" class="btn btn-block"><?= $chgAuthMode === 'otp' ? 'Verify Owner OTP &amp; Update Password' : 'Update Password' ?></button>
     </form>
 </div>
 

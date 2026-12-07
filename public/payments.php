@@ -949,14 +949,13 @@ require_once __DIR__ . '/../includes/layout_header.php';
                     </div>
                 </div>
 
-                <div class="form-group">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-                        <label for="delSecretPin" style="margin-bottom:0;">Owner WhatsApp OTP *</label>
-                        <button type="button" id="delSendOtpBtn" class="btn btn-sm btn-secondary" onclick="sendDeletePaymentOtp('payment')">Send OTP</button>
-                    </div>
-                    <div id="delOtpStatus" style="display:none;font-size:12px;font-weight:600;padding:6px 10px;border-radius:6px;margin-bottom:8px;"></div>
-                    <input type="text" id="delSecretPin" name="secret_pin" required maxlength="6" pattern="\d{6}" inputmode="numeric" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" placeholder="6-digit Owner WhatsApp OTP" style="font-weight:700;letter-spacing:4px;text-align:center;" autocomplete="off">
-                </div>
+                <?php
+                $delAuthSendFn = "sendDeletePaymentOtp('payment')";
+                $delAuthInputId = 'delSecretPin';
+                $delAuthSendBtnId = 'delSendOtpBtn';
+                $delAuthStatusId = 'delOtpStatus';
+                include __DIR__ . '/../includes/partials/delete_auth_field.php';
+                ?>
 
                 <div class="form-group" style="margin-bottom: 0;">
                     <label for="delReason">Reason for Deletion</label>
@@ -1328,7 +1327,13 @@ function validatePaymentSubmission() {
     }
     syncAuthSecret();
     var pin = document.getElementById('secretPinInput').value.trim();
-    if (!pin || pin.length < 6) {
+    if (window.currentAuthMode === 'password') {
+        if (!pin) {
+            alert('Please enter your login password.');
+            focusAuthInput();
+            return false;
+        }
+    } else if (!pin || pin.length < 6) {
         alert('Please enter the 6-digit Owner WhatsApp OTP.');
         focusAuthInput();
         return false;
