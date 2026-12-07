@@ -701,8 +701,10 @@ class PaymentService
         // Calculate all pending dues
         $dues = self::getAllPendingDues();
         $totalPendingDues = 0.0;
+        $uniquePendingKeys = [];
         foreach ($dues as $d) {
             $totalPendingDues += $d['amount'];
+            $uniquePendingKeys[!empty($d['student_id']) ? 's_' . $d['student_id'] : 'ap_' . ($d['booking_id'] ?? 0)] = true;
         }
 
         return [
@@ -711,12 +713,12 @@ class PaymentService
             'month_collected' => $monthCollected,
             'total_transactions' => $totalTransactions,
             'total_pending_dues' => $totalPendingDues,
-            'pending_students_count' => count(array_unique(array_column($dues, 'student_id')))
+            'pending_students_count' => count($uniquePendingKeys)
         ];
     }
 
     /**
-     * Get list of all pending dues across all students
+     * Get list of all pending dues across joined batch students (and joined alumni/extra practice)
      */
     public static function getAllPendingDues(): array
     {
@@ -729,7 +731,8 @@ class PaymentService
             SELECT id, name, registration_no, form_no, student_mobile, entry_date, expected_joining_date, status,
                    form_fee_amount, joining_fee_amount, second_payment_amount, total_course_fee 
             FROM students 
-            WHERE status IN ('confirmed', 'waiting_ready', 'joining_confirmed', 'active', 'extended')
+            WHERE status IN ('active', 'extended')
+              AND joined_batch_id IS NOT NULL
               AND is_temporary = 0
             ORDER BY name ASC
         ")->fetchAll();
@@ -803,6 +806,40 @@ class PaymentService
                     'is_urgent' => true
                 ];
             }
+        }
+
+        // Past/completed students who have actually joined again for Alumni / Extra Practice with pending payment
+        try {
+            $alumniRows = $pdo->query("
+                SELECT apb.id AS booking_id, apb.student_id,
+                       COALESCE(NULLIF(apb.student_name, ''), s.name) AS student_name,
+                       COALESCE(NULLIF(s.registration_no, ''), NULLIF(s.form_no, ''), CONCAT('AP-', apb.id)) AS registration_no,
+                       COALESCE(NULLIF(apb.student_mobile, ''), s.student_mobile) AS student_mobile,
+                       apb.total_amount, apb.start_date
+                FROM alumni_practice_bookings apb
+                LEFT JOIN students s ON s.id = apb.student_id
+                WHERE apb.status = 'joined'
+                  AND apb.payment_status != 'paid'
+                  AND apb.total_amount > 0
+                ORDER BY student_name ASC
+            ")->fetchAll();
+
+            foreach ($alumniRows as $ap) {
+                $dues[] = [
+                    'student_id' => (int)($ap['student_id'] ?? 0),
+                    'booking_id' => (int)$ap['booking_id'],
+                    'student_name' => (string)$ap['student_name'],
+                    'registration_no' => (string)$ap['registration_no'],
+                    'student_mobile' => (string)$ap['student_mobile'],
+                    'stage' => 'alumni_practice',
+                    'fee_label' => 'Extra / Alumni Practice Fee',
+                    'amount' => (float)$ap['total_amount'],
+                    'due_date' => !empty($ap['start_date']) ? date('d-M-Y', strtotime($ap['start_date'])) : 'On Joining',
+                    'is_urgent' => !empty($ap['start_date']) && strtotime($ap['start_date']) <= time(),
+                ];
+            }
+        } catch (Throwable $e) {
+            // Ignore if alumni_practice_bookings table does not exist yet
         }
 
         return $dues;

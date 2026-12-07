@@ -16,36 +16,89 @@ $stmtNotices = db()->prepare(
 $stmtNotices->execute([$s['joined_batch_id']]);
 $notices = $stmtNotices->fetchAll();
 
-$priorityBadges = [
-    'normal' => '<span class="badge bg-secondary">Notice</span>',
-    'important' => '<span class="badge bg-warning text-dark">Important</span>',
-    'urgent' => '<span class="badge bg-danger">Urgent</span>',
-];
 ?>
 
-<div class="card-app">
-    <div class="card-title">
-        <span><i class="bi bi-megaphone-fill me-2 text-primary"></i> Notice Board &amp; Announcements</span>
+<div class="ds-stagger">
+    <div class="ds-notices-head">
+        <h1 class="ds-notices-title">Notice Board</h1>
+        <span class="ds-notices-meta"><?= count($notices) ?> <?= count($notices) === 1 ? 'update' : 'updates' ?></span>
     </div>
 
-    <?php if (empty($notices)): ?>
-        <div class="text-center text-muted py-4 small">
-            No active notices at this time.
+    <?php if (!empty($notices)): ?>
+        <div class="ds-segmented" role="tablist" aria-label="Filter notices">
+            <button type="button" class="ds-seg-btn active" onclick="filterNotices('all', this)">All</button>
+            <button type="button" class="ds-seg-btn" onclick="filterNotices('important', this)">Important</button>
+            <button type="button" class="ds-seg-btn" onclick="filterNotices('urgent', this)">Urgent</button>
+            <button type="button" class="ds-seg-btn" onclick="filterNotices('normal', this)">General</button>
+        </div>
+
+        <div class="ds-feed-group" id="dsNoticeList">
+            <?php foreach ($notices as $idx => $n):
+                $prio = $n['priority'] ?? 'normal';
+                $delay = min(0.24, $idx * 0.04);
+                $dotClass = $prio === 'urgent' ? 'is-urgent' : ($prio === 'important' ? 'is-important' : '');
+            ?>
+                <article class="ds-feed-row" data-priority="<?= htmlspecialchars($prio) ?>" style="animation-delay: <?= number_format($delay, 2, '.', '') ?>s;">
+                    <div class="ds-feed-top">
+                        <div class="ds-feed-title-wrap">
+                            <span class="ds-feed-dot <?= $dotClass ?>"></span>
+                            <h6 class="ds-feed-title"><?= htmlspecialchars($n['title']) ?></h6>
+                        </div>
+                        <span class="ds-feed-date"><?= date('d M', strtotime($n['created_at'])) ?></span>
+                    </div>
+                    <div class="ds-feed-body"><?= htmlspecialchars($n['content']) ?></div>
+                    <?php if ($prio === 'urgent'): ?>
+                        <span class="ds-feed-tag">Urgent</span>
+                    <?php elseif ($prio === 'important'): ?>
+                        <span class="ds-feed-tag is-important">Important</span>
+                    <?php endif; ?>
+                </article>
+            <?php endforeach; ?>
+        </div>
+
+        <div class="ds-notice-empty mt-2" id="dsNoticeEmptyFilter" style="display:none;">
+            <i class="bi bi-inbox fs-3 d-block mb-2 text-muted"></i>
+            <div class="fw-semibold text-dark small">આ કેટેગરીમાં કોઈ સૂચના નથી</div>
         </div>
     <?php else: ?>
-        <div class="list-group list-group-flush">
-            <?php foreach ($notices as $n): ?>
-                <div class="list-group-item px-0 py-3 border-bottom">
-                    <div class="d-flex justify-content-between align-items-center mb-2">
-                        <?= $priorityBadges[$n['priority']] ?? '<span class="badge bg-secondary">સૂચના</span>' ?>
-                        <small class="text-muted"><i class="bi bi-clock me-1"></i><?= date('d-m-Y', strtotime($n['created_at'])) ?></small>
-                    </div>
-                    <h6 class="fw-bold text-dark mb-1"><?= htmlspecialchars($n['title']) ?></h6>
-                    <div class="small text-muted" style="white-space: pre-line;"><?= htmlspecialchars($n['content']) ?></div>
-                </div>
-            <?php endforeach; ?>
+        <div class="ds-notice-empty">
+            <i class="bi bi-bell-slash fs-3 d-block mb-2 text-muted"></i>
+            <div class="fw-semibold text-dark small">હાલ કોઈ નવી સૂચના નથી</div>
         </div>
     <?php endif; ?>
 </div>
+
+<script>
+function filterNotices(priority, btn) {
+    document.querySelectorAll('.ds-seg-btn').forEach(function(c) {
+        c.classList.remove('active');
+    });
+    if (btn) btn.classList.add('active');
+
+    var listGroup = document.getElementById('dsNoticeList');
+    var items = document.querySelectorAll('#dsNoticeList .ds-feed-row');
+    var visible = 0;
+    items.forEach(function(item) {
+        var match = (priority === 'all' || item.getAttribute('data-priority') === priority);
+        if (match) {
+            item.style.display = '';
+            item.style.animation = 'none';
+            item.offsetHeight;
+            item.style.animation = 'dsFeedIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both';
+            visible++;
+        } else {
+            item.style.display = 'none';
+        }
+    });
+
+    if (listGroup) {
+        listGroup.style.display = visible === 0 ? 'none' : 'flex';
+    }
+    var emptyEl = document.getElementById('dsNoticeEmptyFilter');
+    if (emptyEl) {
+        emptyEl.style.display = visible === 0 ? 'block' : 'none';
+    }
+}
+</script>
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

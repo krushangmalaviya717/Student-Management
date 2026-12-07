@@ -66,14 +66,7 @@ try {
     $balanceDue = 0;
 }
 
-$latestNotice = null;
-try {
-    $stmtNotice = db()->prepare("SELECT * FROM student_notices WHERE batch_id IS NULL OR batch_id = ? ORDER BY created_at DESC LIMIT 1");
-    $stmtNotice->execute([$s['joined_batch_id'] ?? null]);
-    $latestNotice = $stmtNotice->fetch() ?: null;
-} catch (Throwable $e) {
-    $latestNotice = null;
-}
+$latestNotice = ($hasUnreadNotices && !empty($latestUnreadNotice)) ? $latestUnreadNotice : null;
 
 $statusLabels = [
     'draft' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'Draft'],
@@ -119,14 +112,35 @@ if ($s['entry_date'] && $s['final_expiry_date']) {
         $daysRemaining = $today > $end ? 0 : $today->diff($end)->days;
     }
 }
+
+$heroStatusClass = 'is-draft';
+if ($isCourseCompleted) {
+    $heroStatusClass = 'is-completed';
+} elseif ($isPaused || !$isJoined) {
+    $heroStatusClass = ($currStatus['લુક'] ?? '') === 'badge-waiting' ? 'is-waiting' : 'is-draft';
+} elseif ($isJoined) {
+    $heroStatusClass = 'is-active';
+}
+
+$nameParts = preg_split('/\s+/', trim((string)($s['name'] ?? 'S')));
+$avatarInitials = strtoupper(mb_substr($nameParts[0] ?? 'S', 0, 1, 'UTF-8') . (isset($nameParts[1]) ? mb_substr($nameParts[1], 0, 1, 'UTF-8') : ''));
+$assignedBatchLabel = $s['joined_batch_name'] ?: ($s['preferred_batch_name'] ?: 'ગમે તે બેચ');
+$ringCircumference = 2 * M_PI * 31;
+$ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
 ?>
 
-<!-- Notice Banner -->
+<div class="ds-stagger">
+
+<!-- Notice Banner (Only when unread) -->
 <?php if ($latestNotice): ?>
-<div style="background: #FFFBEB; border-left: 4px solid #F59E0B; padding: 12px 20px; margin-bottom: 20px; border-radius: 8px;">
-    <div class="fw-bold text-dark" style="font-size: 0.9rem;"><i class="bi bi-bell-fill text-warning me-2"></i><?= htmlspecialchars($latestNotice['title']) ?></div>
-    <div class="text-muted mt-1" style="font-size: 0.8rem;"><?= nl2br(htmlspecialchars($latestNotice['content'])) ?></div>
-</div>
+<a href="/public/student/notices.php" class="ds-notice-banner text-decoration-none">
+    <div class="ds-notice-icon"><i class="bi bi-bell-fill"></i></div>
+    <div style="min-width:0;flex:1;">
+        <div class="fw-bold text-dark" style="font-size: 0.9rem;"><?= htmlspecialchars($latestNotice['title']) ?></div>
+        <div class="text-muted mt-1" style="font-size: 0.8rem; line-height: 1.45;"><?= nl2br(htmlspecialchars($latestNotice['content'])) ?></div>
+    </div>
+    <i class="bi bi-chevron-right text-muted align-self-center"></i>
+</a>
 <?php endif; ?>
 
 <!-- PWA Install Banner on Dashboard -->
@@ -147,7 +161,7 @@ if ($s['entry_date'] && $s['final_expiry_date']) {
 </div>
 
 <!-- Mobile Push Notification Opt-In Card (auto-shown when permission is default) -->
-<div id="pushNotifyCard" class="mb-3" style="display:none; background:#ffffff; border:1px solid #dbeafe; border-left:4px solid #2563eb; border-radius:14px; padding:14px 16px; box-shadow:0 4px 14px rgba(15,23,42,0.05);">
+<div id="pushNotifyCard" class="mb-3" style="display:none; background:#ffffff; border:1px solid #dbeafe; border-left:4px solid #2563eb; border-radius:16px; padding:14px 16px; box-shadow:0 4px 14px rgba(15,23,42,0.05);">
     <div class="d-flex align-items-center justify-content-between gap-2">
         <div class="d-flex align-items-center gap-2">
             <div style="width:38px;height:38px;border-radius:10px;background:#eff6ff;color:#1e3a8a;display:flex;align-items:center;justify-content:center;font-size:1.2rem;flex-shrink:0;">
@@ -164,19 +178,45 @@ if ($s['entry_date'] && $s['final_expiry_date']) {
     </div>
 </div>
 
-<!-- Hero Card -->
-<div class="hero-card">
-    <div class="d-flex justify-content-between align-items-start mb-2">
-        <div>
-            <div class="hero-subtitle">Welcome,</div>
-            <div class="hero-title"><?= htmlspecialchars($s['name']) ?></div>
-            <div class="mt-1" style="font-size: 0.8rem; font-family: monospace; color: #cbd5e1;">
-                ID: <?= htmlspecialchars($s['registration_no'] ?: $s['form_no']) ?>
+<!-- Student ID Hero Card -->
+<div class="ds-hero">
+    <div class="ds-hero-top">
+        <div class="ds-hero-identity">
+            <div class="ds-hero-avatar">
+                <?php if (!empty($s['photo_path'])): ?>
+                    <img src="<?= htmlspecialchars($s['photo_path']) ?>" alt="<?= htmlspecialchars($s['name']) ?>" class="ds-face-avatar">
+                <?php else: ?>
+                    <?= htmlspecialchars($avatarInitials) ?>
+                <?php endif; ?>
+            </div>
+            <div style="min-width:0;">
+                <div class="ds-hero-name"><?= htmlspecialchars($s['name']) ?></div>
+                <div class="ds-hero-id"><?= htmlspecialchars($s['registration_no'] ?: $s['form_no']) ?></div>
             </div>
         </div>
-        <span class="badge-app <?= $currStatus['લુક'] ?>">
+        <span class="ds-hero-status <?= $heroStatusClass ?>">
+            <span class="ds-status-dot"></span>
             <?= $currStatus['ટેક્સ્ટ'] ?>
         </span>
+    </div>
+
+    <div class="ds-hero-strip">
+        <div class="ds-hero-stat">
+            <div class="ds-hero-stat-label">Batch</div>
+            <div class="ds-hero-stat-val"><?= htmlspecialchars($assignedBatchLabel) ?></div>
+        </div>
+        <div class="ds-hero-stat">
+            <?php if ($isCourseCompleted): ?>
+                <div class="ds-hero-stat-label">Course</div>
+                <div class="ds-hero-stat-val">100% Completed</div>
+            <?php elseif ($isJoined): ?>
+                <div class="ds-hero-stat-label">Remaining</div>
+                <div class="ds-hero-stat-val"><?= $daysRemaining ?> Days Left</div>
+            <?php else: ?>
+                <div class="ds-hero-stat-label">Fee Paid</div>
+                <div class="ds-hero-stat-val">₹<?= number_format($totalPaid) ?></div>
+            <?php endif; ?>
+        </div>
     </div>
 </div>
 
@@ -291,160 +331,168 @@ if ($s['entry_date'] && $s['final_expiry_date']) {
         <i class="bi bi-award-fill me-2"></i> View Certificate
     </a>
 </div>
-
-<!-- Re-Course & Advance Learning Options -->
-<div class="card-app" id="reCourseSection">
-    <div class="card-title">
-        <span><i class="bi bi-arrow-repeat text-primary me-2"></i> ફરીથી કોર્સ / એડવાન્સ ટ્રેનિંગ (Re-Course)</span>
-    </div>
-    <p class="text-muted small mb-3">
-        જો તમે કોર્સ પૂર્ણ કર્યા બાદ વધુ પ્રેક્ટિસ માટે <strong>રિવિઝન કોર્સ</strong> અથવા <strong>એડવાન્સ ડિઝાઇનિંગ</strong> કરવા માંગો છો, તો નીચેથી પસંદ કરીને અરજી કરી શકો છો:
-    </p>
-    
-    <div class="list-group mb-2">
-        <div class="list-group-item p-3 border rounded-3 mb-2 bg-light">
-            <div class="d-flex justify-content-between align-items-center">
-                <div>
-                    <strong class="d-block text-dark small">૧. રિવિઝન & સ્પેશિયલ પ્રેક્ટિસ કોર્સ</strong>
-                    <small class="text-muted" style="font-size: 0.75rem;">ફરીથી હેન્ડ્સ-ઓન પ્રેક્ટિસ અને ફિનિશિંગ માટે</small>
-                </div>
-                <a href="/public/student/requests.php?type=re_course&course_name=Revision+Practice+Course" class="btn btn-sm btn-outline-primary rounded-pill px-3">અરજી કરો</a>
-            </div>
-        </div>
-        <div class="list-group-item p-3 border rounded-3 mb-2 bg-light">
-            <div class="d-flex justify-content-between align-items-center">
-                <div>
-                    <strong class="d-block text-dark small">૨. એડવાન્સ ડિઝાઇનર બ્લાઉઝ માસ્ટરી</strong>
-                    <small class="text-muted" style="font-size: 0.75rem;">પ્રિન્સેસ કટ, પેડેડ, સબ્યાસાચી નેક ડિઝાઇન</small>
-                </div>
-                <a href="/public/student/requests.php?type=re_course&course_name=Advanced+Designer+Blouse" class="btn btn-sm btn-outline-primary rounded-pill px-3">અરજી કરો</a>
-            </div>
-        </div>
-        <div class="list-group-item p-3 border rounded-3 bg-light">
-            <div class="d-flex justify-content-between align-items-center">
-                <div>
-                    <strong class="d-block text-dark small">૩. એડવાન્સ કુર્તી & ડ્રેસ ડિઝાઇનિંગ</strong>
-                    <small class="text-muted" style="font-size: 0.75rem;">અનારકલી, નાયરા કટ, પાર્ટી વેર & ગાઉન</small>
-                </div>
-                <a href="/public/student/requests.php?type=re_course&course_name=Advanced+Kurti+And+Dress" class="btn btn-sm btn-outline-primary rounded-pill px-3">અરજી કરો</a>
-            </div>
-        </div>
-    </div>
-</div>
 <?php endif; ?>
 
 <!-- Course Progress Card (If active / ongoing) -->
 <?php if ($isJoined && !$isCourseCompleted): ?>
-<div class="card-app">
-    <div class="card-title">
-        <span><i class="bi bi-clock-history text-primary me-2"></i> Course Progress</span>
-        <span class="text-primary fw-bold" style="font-size: 0.85rem; background: var(--primary-light); padding: 4px 10px; border-radius: 20px;">
+<div class="ds-progress-card">
+    <div class="d-flex justify-content-between align-items-center mb-3">
+        <div class="fw-bold text-dark d-flex align-items-center gap-2" style="font-size: 0.98rem;">
+            <span style="width: 30px; height: 30px; border-radius: 9px; background: #eff6ff; color: #1e3a8a; display: inline-flex; align-items: center; justify-content: center; font-size: 0.95rem;">
+                <i class="bi bi-graph-up-arrow"></i>
+            </span>
+            <span>Course Progress</span>
+        </div>
+        <span class="fw-bold" style="font-size: 0.78rem; color: #1e3a8a; background: #eff6ff; border: 1px solid #dbeafe; padding: 4px 10px; border-radius: 999px;">
             <?= $daysRemaining ?> Days Left
         </span>
     </div>
 
-    <div class="progress-wrapper">
-        <div class="progress-bg">
-            <div class="progress-fill" style="width: <?= $percentComplete ?>%;"></div>
-        </div>
-        <div class="progress-stats">
-            <span>Started: <?= date('d M, Y', strtotime($s['entry_date'])) ?></span>
-            <span>Last Class: <strong><?= date('d M, Y', strtotime($s['final_expiry_date'])) ?></strong></span>
-        </div>
-    </div>
-    
-    <!-- 3-Column Detailed Day Breakdown -->
-    <div class="row text-center mt-3 pt-3 g-2" style="border-top: 1px solid #F1F5F9;">
-        <div class="col-4" style="border-right: 1px solid #F1F5F9;">
-            <div class="text-muted mb-1" style="font-size: 0.72rem;">Base Duration</div>
-            <div class="fw-bold text-dark small">45 Days</div>
-        </div>
-        <div class="col-4" style="border-right: 1px solid #F1F5F9;">
-            <div class="text-muted mb-1" style="font-size: 0.72rem;">Extension</div>
-            <div class="fw-bold <?= $totalExtensionDays > 0 ? 'text-warning' : 'text-muted' ?> small">
-                <?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' Days Ext.' : 'None' ?>
+    <div class="ds-progress-head">
+        <div class="ds-ring-wrap">
+            <svg viewBox="0 0 78 78">
+                <defs>
+                    <linearGradient id="dsRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stop-color="#1e3a8a"/>
+                        <stop offset="100%" stop-color="#10b981"/>
+                    </linearGradient>
+                </defs>
+                <circle class="ds-ring-bg" cx="39" cy="39" r="31"></circle>
+                <circle class="ds-ring-fill" cx="39" cy="39" r="31"
+                        stroke-dasharray="<?= number_format($ringCircumference, 2, '.', '') ?>"
+                        stroke-dashoffset="<?= number_format($ringOffset, 2, '.', '') ?>"></circle>
+            </svg>
+            <div class="ds-ring-center">
+                <span class="ds-ring-pct"><?= (int)$percentComplete ?>%</span>
+                <span class="ds-ring-sub">Done</span>
             </div>
         </div>
-        <div class="col-4">
-            <div class="text-muted mb-1" style="font-size: 0.72rem;">Total Validity</div>
-            <div class="fw-bold text-success small"><?= 45 + $totalExtensionDays ?> Days</div>
+        <div style="flex:1;min-width:0;">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="text-muted" style="font-size: 0.78rem;">Started On</span>
+                <span class="fw-bold text-dark" style="font-size: 0.85rem;"><?= date('d M, Y', strtotime($s['entry_date'])) ?></span>
+            </div>
+            <div class="d-flex justify-content-between align-items-center">
+                <span class="text-muted" style="font-size: 0.78rem;">Last Class</span>
+                <span class="fw-bold text-primary" style="font-size: 0.85rem;"><?= date('d M, Y', strtotime($s['final_expiry_date'])) ?></span>
+            </div>
+        </div>
+    </div>
+
+    <div class="ds-bento-3">
+        <div class="ds-bento-cell">
+            <div class="ds-bento-cell-label">Base</div>
+            <div class="ds-bento-cell-val">45 Days</div>
+        </div>
+        <div class="ds-bento-cell">
+            <div class="ds-bento-cell-label">Extension</div>
+            <div class="ds-bento-cell-val <?= $totalExtensionDays > 0 ? 'text-warning' : 'text-muted' ?>">
+                <?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' Days' : 'None' ?>
+            </div>
+        </div>
+        <div class="ds-bento-cell">
+            <div class="ds-bento-cell-label">Validity</div>
+            <div class="ds-bento-cell-val text-success"><?= 45 + $totalExtensionDays ?> Days</div>
         </div>
     </div>
 
     <?php if ($totalExtensionDays > 0): ?>
-    <div class="p-2 mt-2 rounded bg-warning-subtle text-dark small text-center border border-warning-subtle">
+    <div class="p-2 mt-3 rounded-3 bg-warning-subtle text-dark small text-center border border-warning-subtle">
         <i class="bi bi-info-circle-fill text-warning me-1"></i>
-        તમારા કોર્સમાં <strong>+<?= $totalExtensionDays ?> દિવસનું એક્સટેન્શન</strong> માન્ય રાખેલ છે. તાલીમનો છેલ્લો દિવસ: <strong><?= date('d-M-Y', strtotime($s['final_expiry_date'])) ?></strong> (Last Class Day) રહેશે.
+        તમારા કોર્સમાં <strong>+<?= $totalExtensionDays ?> દિવસનું એક્સટેન્શન</strong> માન્ય રાખેલ છે. તાલીમનો છેલ્લો દિવસ: <strong><?= date('d-M-Y', strtotime($s['final_expiry_date'])) ?></strong> રહેશે.
     </div>
     <?php endif; ?>
 </div>
 <?php endif; ?>
 
-<!-- Quick Actions Grid -->
-<div class="action-grid">
+<!-- Quick Actions Bento Grid -->
+<div class="ds-quick-grid">
     <?php if ($isCourseCompleted): ?>
-        <a href="/public/student/certificate.php" target="_blank" class="action-card cert">
-            <div class="action-icon-wrapper"><i class="bi bi-award"></i></div>
-            <div class="action-label">Certificate</div>
+        <a href="/public/student/certificate.php" target="_blank" class="ds-quick-card is-rose">
+            <div class="ds-quick-icon"><i class="bi bi-award"></i></div>
+            <div>
+                <div class="ds-quick-title">Certificate</div>
+                <div class="ds-quick-sub">Download PDF</div>
+            </div>
         </a>
     <?php else: ?>
-        <a href="/public/student/profile.php" class="action-card profile">
-            <div class="action-icon-wrapper"><i class="bi bi-person-badge"></i></div>
-            <div class="action-label">My Profile</div>
+        <a href="/public/student/profile.php" class="ds-quick-card is-blue">
+            <div class="ds-quick-icon"><i class="bi bi-person-badge"></i></div>
+            <div>
+                <div class="ds-quick-title">My Profile</div>
+                <div class="ds-quick-sub">ID &amp; Info</div>
+            </div>
         </a>
     <?php endif; ?>
 
-    <a href="/public/student/fees.php" class="action-card fees">
-        <div class="action-icon-wrapper"><i class="bi bi-wallet2"></i></div>
-        <div class="action-label">Fees &amp; Receipts</div>
+    <a href="/public/student/fees.php" class="ds-quick-card is-green">
+        <?php if ($balanceDue > 0): ?>
+            <span class="ds-due-chip">Due</span>
+        <?php endif; ?>
+        <div class="ds-quick-icon"><i class="bi bi-wallet2"></i></div>
+        <div>
+            <div class="ds-quick-title">Fees &amp; Receipts</div>
+            <div class="ds-quick-sub"><?= $balanceDue > 0 ? '₹' . number_format($balanceDue) . ' બાકી' : 'All Paid' ?></div>
+        </div>
     </a>
 
-    <?php if ($isCourseCompleted): ?>
-        <a href="#reCourseSection" class="action-card req">
-            <div class="action-icon-wrapper"><i class="bi bi-arrow-repeat"></i></div>
-            <div class="action-label">Re-Course</div>
+    <?php if (!$isJoined && !$isCourseCompleted): ?>
+        <a href="/public/student/queue.php" class="ds-quick-card is-amber">
+            <div class="ds-quick-icon"><i class="bi bi-hourglass-split"></i></div>
+            <div>
+                <div class="ds-quick-title">Waiting Queue</div>
+                <div class="ds-quick-sub">Live Position</div>
+            </div>
         </a>
     <?php else: ?>
-        <a href="/public/student/requests.php" class="action-card req">
-            <div class="action-icon-wrapper"><i class="bi bi-calendar2-range"></i></div>
-            <div class="action-label">Leave &amp; Requests</div>
+        <a href="/public/student/notices.php" class="ds-quick-card is-amber">
+            <div class="ds-quick-icon"><i class="bi bi-bell"></i></div>
+            <div>
+                <div class="ds-quick-title">Notices</div>
+                <div class="ds-quick-sub">Class Updates</div>
+            </div>
         </a>
     <?php endif; ?>
 
-    <a href="/public/student/profile.php#batchDetails" class="action-card batch">
-        <div class="action-icon-wrapper"><i class="bi bi-clock-history"></i></div>
-        <div class="action-label">Batch &amp; Schedule</div>
+    <a href="/public/student/profile.php#batchDetails" class="ds-quick-card is-purple">
+        <div class="ds-quick-icon"><i class="bi bi-clock-history"></i></div>
+        <div>
+            <div class="ds-quick-title">Batch &amp; Timing</div>
+            <div class="ds-quick-sub">Schedule</div>
+        </div>
     </a>
 </div>
 
-<!-- Basic Detail Row -->
-<div class="card-app">
-    <div class="card-title">
+<!-- Profile & Fee Summary Card -->
+<div class="card-app" style="border-radius: 20px; padding: 18px;">
+    <div class="card-title" style="margin-bottom: 10px;">
         <span><i class="bi bi-person-lines-fill"></i> Profile Summary</span>
         <a href="/public/student/profile.php" class="text-primary small text-decoration-none fw-bold">View Full &rarr;</a>
     </div>
     <div class="info-row">
-        <span class="info-label">Mobile Number</span>
+        <span class="info-label"><i class="bi bi-telephone me-2 text-muted"></i>Mobile</span>
         <span class="info-value font-monospace"><?= htmlspecialchars($s['student_mobile']) ?></span>
     </div>
     <div class="info-row">
-        <span class="info-label">Assigned Batch</span>
-        <span class="info-value"><strong><?= htmlspecialchars($s['joined_batch_name'] ?: ($s['preferred_batch_name'] ?: 'ગમે તે બેચ')) ?></strong></span>
+        <span class="info-label"><i class="bi bi-calendar2-week me-2 text-muted"></i>Batch</span>
+        <span class="info-value"><?= htmlspecialchars($assignedBatchLabel) ?></span>
     </div>
     <div class="info-row">
-        <span class="info-label">Extension</span>
-        <span class="info-value fw-bold text-dark"><?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' Days Ext.' : 'None' ?></span>
+        <span class="info-label"><i class="bi bi-plus-circle me-2 text-muted"></i>Extension</span>
+        <span class="info-value fw-bold text-dark"><?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' Days' : 'None' ?></span>
     </div>
     <div class="info-row">
-        <span class="info-label">Total Fee Paid</span>
+        <span class="info-label"><i class="bi bi-check-circle me-2 text-success"></i>Total Fee Paid</span>
         <span class="info-value fw-bold text-success">₹<?= number_format($totalPaid) ?></span>
     </div>
     <?php if ($balanceDue > 0): ?>
     <div class="info-row">
-        <span class="info-label">Balance Due</span>
-        <span class="info-value fw-bold text-danger">₹<?= number_format($balanceDue) ?> (બાકી)</span>
+        <span class="info-label"><i class="bi bi-exclamation-circle me-2 text-danger"></i>Balance Due</span>
+        <a href="/public/student/fees.php" class="info-value fw-bold text-danger text-decoration-none">₹<?= number_format($balanceDue) ?> (બાકી) &rsaquo;</a>
     </div>
     <?php endif; ?>
 </div>
+
+</div> <!-- End ds-stagger -->
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

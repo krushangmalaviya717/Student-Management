@@ -86,46 +86,14 @@ if ($totalFeeOverall < $totalPaid + $extDue) {
 }
 $totalDueOverall = max(0.0, $totalFeeOverall - $totalPaid);
 
-$msg = null;
-$error = null;
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
-    $oldPassword = $_POST['old_password'] ?? '';
-    $newPassword = $_POST['new_password'] ?? '';
-    $confirmPassword = $_POST['confirm_password'] ?? '';
-
-    if (empty($newPassword) || strlen($newPassword) < 4) {
-        $error = 'નવો પાસવર્ડ ઓછામાં ઓછો 4 અક્ષરનો હોવો જોઈએ.';
-    } elseif ($newPassword !== $confirmPassword) {
-        $error = 'નવો પાસવર્ડ અને કન્ફર્મ પાસવર્ડ સરખા નથી.';
-    } else {
-        // Verify current password
-        $stmt = db()->prepare("SELECT password_hash FROM students WHERE id = ?");
-        $stmt->execute([$studentId]);
-        $hash = $stmt->fetchColumn();
-
-        $validCurrent = false;
-        if (!empty($hash) && password_verify($oldPassword, $hash)) {
-            $validCurrent = true;
-        } elseif ($oldPassword === $s['student_mobile']) {
-            $validCurrent = true;
-        }
-
-        if (!$validCurrent) {
-            $error = 'જૂનો પાસવર્ડ ખોટો છે.';
-        } else {
-            $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
-            db()->prepare("UPDATE students SET password_hash = ? WHERE id = ?")->execute([$newHash, $studentId]);
-            $msg = 'પાસવર્ડ સફળતાપૂર્વક બદલાઈ ગયો છે!';
-        }
-    }
-}
 ?>
 
 <!-- 1. Main Student Avatar & Badge Card -->
 <div class="card-app text-center">
     <?php if (!empty($s['photo_path'])): ?>
-        <img src="<?= htmlspecialchars($s['photo_path']) ?>" alt="Photo" class="rounded-circle shadow-sm border mb-2" style="width: 95px; height: 95px; object-fit: cover;">
+        <div class="ds-profile-avatar-wrap">
+            <img src="<?= htmlspecialchars($s['photo_path']) ?>" alt="Photo" class="ds-face-avatar">
+        </div>
     <?php else: ?>
         <div class="d-inline-flex align-items-center justify-content-center bg-light text-primary rounded-circle shadow-sm border mb-2" style="width: 95px; height: 95px;">
             <i class="bi bi-person-fill display-4"></i>
@@ -344,44 +312,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_password'])) {
     </div>
 </div>
 
-<!-- 5. Change Password Card -->
-<div class="card-app">
-    <div class="card-title">
-        <span><i class="bi bi-shield-lock-fill me-2 text-danger"></i> પાસવર્ડ બદલો</span>
-    </div>
-
-    <?php if ($msg): ?>
-        <div class="alert alert-success py-2 small rounded-3 mb-3"><?= htmlspecialchars($msg) ?></div>
-    <?php endif; ?>
-    <?php if ($error): ?>
-        <div class="alert alert-danger py-2 small rounded-3 mb-3"><?= htmlspecialchars($error) ?></div>
-    <?php endif; ?>
-
-    <form method="POST" action="">
-        <input type="hidden" name="change_password" value="1">
-        
-        <div class="form-group mb-2">
-            <label class="form-label small">હાલનો / જૂનો પાસવર્ડ</label>
-            <input type="password" name="old_password" class="form-control-app" required placeholder="હાલનો પાસવર્ડ દાખલ કરો">
-        </div>
-
-        <div class="form-group mb-2">
-            <label class="form-label small">નવો પાસવર્ડ</label>
-            <input type="password" name="new_password" class="form-control-app" required placeholder="નવો પાસવર્ડ દાખલ કરો">
-        </div>
-
-        <div class="form-group mb-3">
-            <label class="form-label small">નવો પાસવર્ડ ફરીથી દાખલ કરો</label>
-            <input type="password" name="confirm_password" class="form-control-app" required placeholder="ફરીથી નવો પાસવર્ડ દાખલ કરો">
-        </div>
-
-        <button type="submit" class="btn-app btn-outline-app">
-            <i class="bi bi-check-circle me-1"></i> પાસવર્ડ સેવ કરો
-        </button>
-    </form>
-</div>
-
-<!-- 6. Notification Settings Card -->
+<!-- 5. Notification Settings Card -->
 <div class="card-app">
     <div class="card-title">
         <span><i class="bi bi-bell-fill me-2 text-primary"></i> નોટિફિકેશન સેટિંગ્સ</span>

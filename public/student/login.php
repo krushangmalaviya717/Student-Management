@@ -12,7 +12,6 @@ if (is_student_logged_in()) {
 
 $error = null;
 $success = null;
-$loginMode = $_POST['login_mode'] ?? ($_GET['mode'] ?? 'otp');
 $otpState = $_SESSION['student_login_otp_state'] ?? null;
 $isOtpActive = $otpState && (($otpState['sent_at'] ?? 0) > time() - 300);
 
@@ -24,7 +23,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!Session::verifyCsrf()) {
         $error = 'સેશન સમાપ્ત થયું છે. કૃપા કરીને પેજ રિફ્રેશ કરીને ફરી પ્રયાસ કરો.';
     } elseif ($action === 'send_otp' || $action === 'resend_otp') {
-        $loginMode = 'otp';
         $res = send_student_login_otp($identifier);
         if ($res['success']) {
             $step = 'verify_otp';
@@ -35,7 +33,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $step = ($action === 'resend_otp' && $isOtpActive) ? 'verify_otp' : 'enter_mobile';
         }
     } elseif ($action === 'verify_otp') {
-        $loginMode = 'otp';
         $otpCode = trim($_POST['otp_code'] ?? '');
         $error = verify_student_login_otp($identifier, $otpCode);
         if (!$error) {
@@ -43,19 +40,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $step = 'verify_otp';
-    } elseif ($action === 'password_login') {
-        $loginMode = 'password';
-        $password = $_POST['password'] ?? '';
-        $error = attempt_student_login($identifier, $password);
-        if (!$error) {
-            redirect('public/student/dashboard.php');
-            exit;
-        }
     } elseif ($action === 'change_mobile') {
         unset($_SESSION['student_login_otp_state']);
         $otpState = null;
         $step = 'enter_mobile';
-        $loginMode = 'otp';
     }
 }
 
@@ -94,14 +82,10 @@ require_once __DIR__ . '/includes/header.php';
 
     <div class="login-card">
         
-        <!-- Toggle Tabs: WhatsApp OTP vs Password -->
-        <div class="d-flex p-1 rounded-3 mb-4" style="background: #f1f5f9;">
-            <button type="button" class="btn btn-sm flex-fill fw-bold rounded-2 <?= ($loginMode === 'otp') ? 'bg-white shadow-sm text-primary' : 'text-muted' ?>" style="font-size: 0.86rem; padding: 7px 10px;" onclick="setLoginMode('otp')">
-                <i class="bi bi-whatsapp text-success me-1"></i> WhatsApp OTP Login
-            </button>
-            <button type="button" class="btn btn-sm flex-fill fw-bold rounded-2 <?= ($loginMode === 'password') ? 'bg-white shadow-sm text-primary' : 'text-muted' ?>" style="font-size: 0.86rem; padding: 7px 10px;" onclick="setLoginMode('password')">
-                <i class="bi bi-key-fill me-1"></i> Password Login
-            </button>
+        <div class="d-flex align-items-center justify-content-center gap-2 mb-3 pb-2 border-bottom" style="border-color: #f1f5f9 !important;">
+            <span class="badge rounded-pill px-3 py-2 fw-bold" style="background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; font-size: 0.84rem;">
+                <i class="bi bi-whatsapp me-1"></i> WhatsApp OTP Login
+            </span>
         </div>
 
         <?php if ($error): ?>
@@ -116,8 +100,8 @@ require_once __DIR__ . '/includes/header.php';
             </div>
         <?php endif; ?>
 
-        <!-- ================= MODE 1: WHATSAPP OTP LOGIN ================= -->
-        <div id="otpSection" style="<?= ($loginMode === 'otp') ? 'display:block;' : 'display:none;' ?>">
+        <!-- ================= WHATSAPP OTP LOGIN ================= -->
+        <div id="otpSection">
             
             <?php if ($step === 'enter_mobile'): ?>
                 <!-- Step 1: Enter Mobile Number -->
@@ -232,38 +216,6 @@ require_once __DIR__ . '/includes/header.php';
 
         </div>
 
-        <!-- ================= MODE 2: PASSWORD LOGIN ================= -->
-        <div id="passwordSection" style="<?= ($loginMode === 'password') ? 'display:block;' : 'display:none;' ?>">
-            <form method="POST" action="">
-                <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(Session::csrfToken()) ?>">
-                <input type="hidden" name="action" value="password_login">
-                <input type="hidden" name="login_mode" value="password">
-
-                <div class="form-group mb-3">
-                    <label class="form-label">Mobile Number or Registration ID</label>
-                    <div class="position-relative">
-                        <i class="bi bi-person position-absolute" style="top: 17px; left: 16px; color: #94A3B8; font-size: 1.1rem;"></i>
-                        <input type="text" name="identifier" class="form-control-app" style="padding-left: 45px;" placeholder="Enter 10-digit mobile or ID" required value="<?= htmlspecialchars($identifier) ?>">
-                    </div>
-                </div>
-
-                <div class="form-group mb-4">
-                    <label class="form-label">Password</label>
-                    <div class="position-relative">
-                        <i class="bi bi-lock position-absolute" style="top: 17px; left: 16px; color: #94A3B8; font-size: 1.1rem;"></i>
-                        <input type="password" name="password" class="form-control-app" style="padding-left: 45px;" placeholder="••••••••" required>
-                    </div>
-                    <div class="mt-2 text-end">
-                        <small class="text-muted" style="font-size: 0.75rem;">First-time login? Use your registered mobile number as password.</small>
-                    </div>
-                </div>
-
-                <button type="submit" class="btn-app">
-                    Login with Password <i class="bi bi-arrow-right ms-1"></i>
-                </button>
-            </form>
-        </div>
-
     </div>
 
     <!-- New Student / Unregistered Visitor Section -->
@@ -289,19 +241,5 @@ require_once __DIR__ . '/includes/header.php';
     </div>
 
 </div>
-
-<script>
-function setLoginMode(mode) {
-    var otpSec = document.getElementById('otpSection');
-    var pwSec = document.getElementById('passwordSection');
-    if (mode === 'otp') {
-        otpSec.style.display = 'block';
-        pwSec.style.display = 'none';
-    } else {
-        otpSec.style.display = 'none';
-        pwSec.style.display = 'block';
-    }
-}
-</script>
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

@@ -11,6 +11,47 @@ $activePage = $activePage ?? 'dashboard';
 $showPublicHeader = $showPublicHeader ?? false;
 $backUrl = $backUrl ?? ($student ? '/public/student/dashboard.php' : '/public/student/login.php');
 $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== 'login');
+
+$hasUnreadNotices = false;
+$latestUnreadNotice = null;
+if ($student) {
+    try {
+        $pdoHdr = db();
+        $pdoHdr->exec("
+            CREATE TABLE IF NOT EXISTS student_notice_reads (
+                student_id INT PRIMARY KEY,
+                last_read_notice_id INT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
+        $stHdrId = (int)$student['id'];
+        $stHdrBatch = $student['joined_batch_id'] ?? null;
+
+        $stmtMaxN = $pdoHdr->prepare("SELECT id, title, content, priority, created_at FROM student_notices WHERE batch_id IS NULL OR batch_id = ? ORDER BY id DESC LIMIT 1");
+        $stmtMaxN->execute([$stHdrBatch]);
+        $topNotice = $stmtMaxN->fetch(PDO::FETCH_ASSOC) ?: null;
+        $maxNoticeId = $topNotice ? (int)$topNotice['id'] : 0;
+
+        if ($activePage === 'notices' && $maxNoticeId > 0) {
+            $pdoHdr->prepare("
+                INSERT INTO student_notice_reads (student_id, last_read_notice_id)
+                VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE last_read_notice_id = GREATEST(last_read_notice_id, VALUES(last_read_notice_id))
+            ")->execute([$stHdrId, $maxNoticeId]);
+            $hasUnreadNotices = false;
+        } elseif ($maxNoticeId > 0) {
+            $stmtRead = $pdoHdr->prepare("SELECT last_read_notice_id FROM student_notice_reads WHERE student_id = ?");
+            $stmtRead->execute([$stHdrId]);
+            $lastReadId = (int)($stmtRead->fetchColumn() ?: 0);
+            if ($maxNoticeId > $lastReadId) {
+                $hasUnreadNotices = true;
+                $latestUnreadNotice = $topNotice;
+            }
+        }
+    } catch (Throwable $e) {
+        $hasUnreadNotices = false;
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="gu">
@@ -51,52 +92,64 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
             position: fixed;
             inset: 0;
             z-index: 99999;
-            background: radial-gradient(circle at 50% 30%, #ffffff 0%, #f1f5f9 65%, #e2e8f0 100%);
+            background: radial-gradient(circle at 20% 20%, rgba(37, 99, 235, 0.35) 0%, transparent 45%),
+                        radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.16) 0%, transparent 45%),
+                        linear-gradient(155deg, #070d1f 0%, #0f172a 48%, #1e3a8a 100%);
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
             padding: 24px;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            transition: opacity 0.35s ease, visibility 0.35s ease;
+            transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                        transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
+                        visibility 0.42s ease;
         }
         #devangiSplash.is-hidden {
             opacity: 0;
+            transform: scale(1.04);
             visibility: hidden;
             pointer-events: none;
         }
         .ds-logo-wrap {
             position: relative;
-            width: 132px;
-            height: 132px;
+            width: 138px;
+            height: 138px;
             display: flex;
             align-items: center;
             justify-content: center;
-            margin-bottom: 20px;
+            margin-bottom: 22px;
+        }
+        .ds-logo-glow {
+            position: absolute;
+            inset: -12px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(96, 165, 250, 0.35) 0%, transparent 70%);
+            animation: dsGlowPulse 2.2s ease-in-out infinite;
         }
         .ds-spinner-ring {
             position: absolute;
             inset: 0;
             border-radius: 50%;
-            border: 3.5px solid rgba(30, 58, 138, 0.12);
-            border-top-color: #1e3a8a;
-            border-right-color: #2563eb;
-            animation: dsSpin 1s linear infinite;
-            transition: opacity 0.25s ease;
+            border: 3px solid rgba(255, 255, 255, 0.12);
+            border-top-color: #60a5fa;
+            border-right-color: #34d399;
+            animation: dsSpin 0.95s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
         }
         .ds-logo-circle {
-            width: 110px;
-            height: 110px;
+            width: 112px;
+            height: 112px;
             border-radius: 50%;
             background: #ffffff;
-            padding: 6px;
-            box-shadow: 0 16px 36px -8px rgba(15, 23, 42, 0.18);
-            border: 1px solid rgba(226, 232, 240, 0.9);
+            padding: 7px;
+            box-shadow: 0 20px 45px -10px rgba(0, 0, 0, 0.55), 0 0 0 4px rgba(255, 255, 255, 0.08);
             display: flex;
             align-items: center;
             justify-content: center;
             overflow: hidden;
-            animation: dsPulseIn 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+            position: relative;
+            z-index: 2;
+            animation: dsPulseIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .ds-logo-circle img {
             width: 100%;
@@ -105,34 +158,39 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
             border-radius: 50%;
         }
         .ds-brand-name {
-            font-size: 1.55rem;
+            font-size: 1.65rem;
             font-weight: 800;
-            color: #0f172a;
-            letter-spacing: -0.3px;
+            color: #ffffff;
+            letter-spacing: -0.4px;
             margin: 0 0 4px;
             text-align: center;
+            animation: dsFadeUp 0.5s 0.08s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .ds-brand-sub {
-            font-size: 0.78rem;
+            font-size: 0.76rem;
             font-weight: 700;
-            color: #64748b;
-            letter-spacing: 1.6px;
+            color: #93c5fd;
+            letter-spacing: 2px;
             text-transform: uppercase;
-            margin: 0 0 22px;
+            margin: 0 0 26px;
             text-align: center;
+            animation: dsFadeUp 0.5s 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .ds-loader-pill {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            background: #ffffff;
-            border: 1px solid #e2e8f0;
+            gap: 10px;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255, 255, 255, 0.18);
             border-radius: 999px;
-            padding: 7px 16px;
-            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+            padding: 8px 18px;
+            box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
             font-size: 0.82rem;
             font-weight: 600;
-            color: #1e3a8a;
+            color: #e2e8f0;
+            animation: dsFadeUp 0.5s 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .ds-dots {
             display: inline-flex;
@@ -142,18 +200,26 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
             width: 6px;
             height: 6px;
             border-radius: 50%;
-            background: #2563eb;
+            background: #60a5fa;
             animation: dsBounce 1.1s infinite ease-in-out both;
         }
         .ds-dots span:nth-child(1) { animation-delay: -0.32s; }
-        .ds-dots span:nth-child(2) { animation-delay: -0.16s; }
+        .ds-dots span:nth-child(2) { animation-delay: -0.16s; background: #34d399; }
         .ds-splash-footer {
             position: absolute;
-            bottom: 24px;
-            font-size: 0.75rem;
-            color: #94a3b8;
+            bottom: 26px;
+            font-size: 0.74rem;
+            color: rgba(203, 213, 225, 0.65);
             font-weight: 600;
-            letter-spacing: 0.4px;
+            letter-spacing: 0.6px;
+        }
+        @keyframes dsGlowPulse {
+            0%, 100% { opacity: 0.55; transform: scale(0.95); }
+            50% { opacity: 1; transform: scale(1.06); }
+        }
+        @keyframes dsFadeUp {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
         }
 
         /* Slim Top Progress Bar (Instagram / YouTube style) */
@@ -236,6 +302,44 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
             0%, 80%, 100% { transform: scale(0.55); opacity: 0.45; }
             40% { transform: scale(1); opacity: 1; }
         }
+
+        /* Smooth Tab & Page Transitions */
+        .container-app {
+            will-change: opacity, transform;
+        }
+        .container-app.ds-enter-default {
+            animation: dsPageEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        .container-app.ds-enter-right {
+            animation: dsSlideFromRight 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        .container-app.ds-enter-left {
+            animation: dsSlideFromLeft 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+        .container-app.ds-tab-exit {
+            opacity: 0;
+            transform: translateY(6px) scale(0.99);
+            transition: opacity 0.14s ease, transform 0.14s ease;
+        }
+        @keyframes dsPageEnter {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes dsSlideFromRight {
+            from { opacity: 0; transform: translateX(18px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes dsSlideFromLeft {
+            from { opacity: 0; transform: translateX(-18px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .container-app.ds-enter-default,
+            .container-app.ds-enter-right,
+            .container-app.ds-enter-left {
+                animation: none !important;
+            }
+        }
     </style>
 
     <!-- Load PWA script early in head so beforeinstallprompt is never missed -->
@@ -265,6 +369,7 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
 <!-- Instant Brand Splash (First App Open Only) -->
 <div id="devangiSplash" role="status" aria-live="polite">
     <div class="ds-logo-wrap">
+        <div class="ds-logo-glow"></div>
         <div class="ds-spinner-ring" id="dsSpinnerRing"></div>
         <div class="ds-logo-circle">
             <img src="/public/student/assets/logo.png" alt="Devangi Student Logo">
@@ -281,36 +386,59 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
 <script>
 (function() {
     var splash = document.getElementById('devangiSplash');
-    var loaderText = document.getElementById('dsLoaderText');
     var topBar = document.getElementById('dsTopProgress');
     var firstOpen = !document.documentElement.classList.contains('ds-no-splash');
-
+    var splashStartedAt = Date.now();
     var skeletonTimer = null;
 
     function hideSplash() {
         if (!splash) return;
-        splash.classList.add('is-hidden');
+        var elapsed = Date.now() - splashStartedAt;
+        var delay = firstOpen ? Math.max(0, 520 - elapsed) : 0;
+        setTimeout(function() {
+            splash.classList.add('is-hidden');
+        }, delay);
     }
 
     function startContentSkeleton(clickedNavItem) {
+        var container = document.querySelector('.container-app');
         if (clickedNavItem) {
-            document.querySelectorAll('.mobile-bottom-nav .nav-item').forEach(function(item) {
+            var allNav = Array.prototype.slice.call(document.querySelectorAll('.mobile-bottom-nav .nav-item'));
+            var currentIdx = allNav.findIndex(function(el) { return el.classList.contains('active'); });
+            var nextIdx = allNav.indexOf(clickedNavItem);
+            try {
+                if (currentIdx !== -1 && nextIdx !== -1 && currentIdx !== nextIdx) {
+                    sessionStorage.setItem('ds_tab_dir', nextIdx > currentIdx ? 'right' : 'left');
+                } else {
+                    sessionStorage.removeItem('ds_tab_dir');
+                }
+            } catch (e) {}
+
+            allNav.forEach(function(item) {
                 item.classList.remove('active');
             });
             clickedNavItem.classList.add('active');
         }
+        if (container) {
+            container.classList.add('ds-tab-exit');
+        }
         clearTimeout(skeletonTimer);
         skeletonTimer = setTimeout(function() {
             if (topBar) topBar.classList.add('is-active');
-            if (document.querySelector('.container-app')) {
+            if (container) {
+                container.classList.remove('ds-tab-exit');
                 document.body.classList.add('ds-content-loading');
             }
-        }, 150);
+        }, 120);
     }
 
     function stopContentSkeleton() {
         clearTimeout(skeletonTimer);
         document.body.classList.remove('ds-content-loading');
+        var container = document.querySelector('.container-app');
+        if (container) {
+            container.classList.remove('ds-tab-exit');
+        }
         if (topBar) {
             topBar.classList.remove('is-active');
             topBar.style.width = '0%';
@@ -341,6 +469,16 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
 
     document.addEventListener('DOMContentLoaded', function() {
         stopContentSkeleton();
+
+        var container = document.querySelector('.container-app');
+        if (container) {
+            var dir = null;
+            try {
+                dir = sessionStorage.getItem('ds_tab_dir');
+                sessionStorage.removeItem('ds_tab_dir');
+            } catch (e) {}
+            container.classList.add(dir === 'right' ? 'ds-enter-right' : (dir === 'left' ? 'ds-enter-left' : 'ds-enter-default'));
+        }
 
         document.addEventListener('click', function(e) {
             var a = e.target.closest('a[href]');
@@ -381,8 +519,11 @@ $showBackBtn = $showBackBtn ?? ($activePage !== 'dashboard' && $activePage !== '
         <button id="pwaInstallBtn" type="button" class="btn btn-sm btn-light text-primary rounded-pill px-3 fw-bold pwa-install-trigger" style="font-size: 0.8rem;" onclick="triggerPwaInstall();">
             <i class="bi bi-download me-1"></i> Install App
         </button>
-        <a href="/public/student/notices.php" class="text-secondary text-decoration-none position-relative me-2 fs-5" title="Notices">
+        <a href="/public/student/notices.php" class="text-secondary text-decoration-none position-relative me-2 fs-5 d-inline-flex align-items-center justify-content-center" title="Notices" aria-label="Notices">
             <i class="bi bi-bell"></i>
+            <?php if ($hasUnreadNotices): ?>
+                <span class="ds-bell-dot" aria-label="Unread notice"></span>
+            <?php endif; ?>
         </a>
         <a href="/public/student/logout.php" class="text-secondary text-decoration-none fs-5" title="Logout">
             <i class="bi bi-box-arrow-right"></i>

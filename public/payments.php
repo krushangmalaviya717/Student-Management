@@ -101,6 +101,9 @@ foreach ($activeStudents as $st) {
 }
 foreach ($pendingDues as $due) {
     $dId = (int)$due['student_id'];
+    if ($dId <= 0) {
+        continue;
+    }
     if (!isset($studentsLedgerMap[$dId])) {
         $ledger = PaymentService::getStudentFeeLedger($dId);
         $studentsLedgerMap[$dId] = [
@@ -881,7 +884,11 @@ require_once __DIR__ . '/../includes/layout_header.php';
                                     <div class="student-avatar"><?= e(strtoupper($inits)) ?></div>
                                     <div>
                                         <div style="font-weight: 600; color: var(--text);" class="due-student-name">
-                                            <a href="<?= url('public/student_profile.php?id=' . (int)$due['student_id']) ?>" style="color: inherit; text-decoration: none;" onmouseover="this.style.color='var(--primary)'" onmouseout="this.style.color='inherit'"><?= e($due['student_name']) ?></a>
+                                            <?php if ((int)$due['student_id'] > 0): ?>
+                                                <a href="<?= url('public/student_profile.php?id=' . (int)$due['student_id']) ?>" style="color: inherit; text-decoration: none;" onmouseover="this.style.color='var(--primary)'" onmouseout="this.style.color='inherit'"><?= e($due['student_name']) ?></a>
+                                            <?php else: ?>
+                                                <?= e($due['student_name']) ?>
+                                            <?php endif; ?>
                                         </div>
                                         <div class="muted due-student-phone" style="font-size: 12px;">
                                             <?= e($due['registration_no']) ?> &bull; <?= e($due['student_mobile']) ?>
@@ -905,9 +912,15 @@ require_once __DIR__ . '/../includes/layout_header.php';
                             </td>
                             <td class="text-right" style="white-space: nowrap;">
                                 <div class="action-group" style="justify-content: flex-end;">
-                                    <button type="button" class="btn btn-sm btn-success" onclick="quickPayFromDues(<?= $due['student_id'] ?>, '<?= e($due['stage']) ?>', <?= (float)$due['amount'] ?>)">
-                                        Pay Now
-                                    </button>
+                                    <?php if ($due['stage'] === 'alumni_practice'): ?>
+                                        <a href="<?= url('public/alumni_practice.php?status=joined&q=' . urlencode((string)$due['student_mobile'])) ?>" class="btn btn-sm btn-success">
+                                            Pay Now
+                                        </a>
+                                    <?php else: ?>
+                                        <button type="button" class="btn btn-sm btn-success" onclick="quickPayFromDues(<?= $due['student_id'] ?>, '<?= e($due['stage']) ?>', <?= (float)$due['amount'] ?>)">
+                                            Pay Now
+                                        </button>
+                                    <?php endif; ?>
 
                                     <?php
                                     $waMsg = "નમસ્તે {$due['student_name']},\nદેવાંગી સીવણ ક્લાસીસ તરફથી જાણ કરવાની કે તમારી " . $due['fee_label'] . " પેટે ₹" . number_format($due['amount']) . " ભરવાના બાકી છે.\nમહેરબાની કરીને વહેલી તકે ક્લાસ પર આવીને જમા કરાવી આપશો.\nઆભાર!\nદેવાંગી સીવણ ક્લાસીસ";
