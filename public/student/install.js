@@ -370,10 +370,16 @@ function initStudentPush(reg) {
   }
 
   const card = document.getElementById('pushNotifyCard');
+  const titleEl = document.getElementById('pushNotifyTitle');
+  const descEl = document.getElementById('pushNotifyDesc');
+  const btnTextEl = document.getElementById('pushNotifyBtnText');
   const optedOut = isPushOptedOut();
 
   if (optedOut) {
-    if (card) card.style.display = 'none';
+    if (card) card.style.display = 'block';
+    if (titleEl) titleEl.textContent = 'નોટિફિકેશન બંધ છે';
+    if (descEl) descEl.textContent = 'ક્લાસની નોટિસ અને ફી અપડેટ્સ મેળવવા માટે ફરી ચાલુ કરો';
+    if (btnTextEl) btnTextEl.textContent = 'નોટિફિકેશન ચાલુ કરો (Turn ON)';
     syncPushToggleUI(false, 'બંધ છે (તમે બંધ કરેલ છે)');
     return;
   }
@@ -397,7 +403,10 @@ function initStudentPush(reg) {
       document.addEventListener('click', autoAskOnce, { once: true, capture: true });
     }
   } else {
-    if (card) card.style.display = 'none';
+    if (card) card.style.display = 'block';
+    if (titleEl) titleEl.textContent = 'નોટિફિકેશન બ્લોક છે';
+    if (descEl) descEl.textContent = 'બ્રાઉઝર/ફોન સેટિંગ્સમાં જઈને Notifications Allow કરો';
+    if (btnTextEl) btnTextEl.textContent = 'કેવી રીતે ચાલુ કરવું? (How to Enable)';
     syncPushToggleUI(false, 'ફોન સેટિંગ્સમાંથી બ્લોક કરેલ છે');
   }
 }
@@ -412,6 +421,30 @@ function syncPushToggleUI(isOn, statusText) {
 window.enableStudentPushNotifications = async function() {
   if (!('Notification' in window) || !('serviceWorker' in navigator)) return false;
   const card = document.getElementById('pushNotifyCard');
+  if (Notification.permission === 'denied') {
+    var stepsEl = document.getElementById('pushBlockedSteps');
+    var ua = navigator.userAgent || '';
+    if (stepsEl) {
+      if (/iPhone|iPad|iPod/i.test(ua)) {
+        stepsEl.innerHTML =
+          '<div class="mb-2"><strong>1.</strong> ફોનના <strong>Settings</strong> ખોલો</div>' +
+          '<div class="mb-2"><strong>2.</strong> <strong>Devangi Student</strong> (અથવા Safari) → <strong>Notifications</strong> પસંદ કરો</div>' +
+          '<div><strong>3.</strong> <strong>Allow Notifications</strong> ચાલુ કરો અને અહીં Refresh દબાવો</div>';
+      } else if (/Android/i.test(ua)) {
+        stepsEl.innerHTML =
+          '<div class="mb-2"><strong>1.</strong> ઉપર એડ્રેસ બારમાં <strong>🔒 / ⚙️ આઇકોન</strong> (અથવા App Info → Notifications) ખોલો</div>' +
+          '<div class="mb-2"><strong>2.</strong> <strong>Permissions → Notifications</strong> પર ક્લિક કરો</div>' +
+          '<div><strong>3.</strong> <strong>Allow</strong> ચાલુ કરીને નીચે <strong>Refresh</strong> દબાવો</div>';
+      }
+    }
+    var modalEl = document.getElementById('pushBlockedModal');
+    if (modalEl && window.bootstrap && window.bootstrap.Modal) {
+      window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    } else {
+      alert('નોટિફિકેશન બ્લોક છે.\n\nએડ્રેસ બાર પાસેના 🔒 / ⚙️ આઇકોન → Permissions → Notifications → Allow પસંદ કરો અને પેજ રિફ્રેશ કરો.');
+    }
+    return false;
+  }
   try {
     setPushOptOut(false);
     const permission = await Notification.requestPermission();

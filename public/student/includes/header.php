@@ -340,6 +340,64 @@ if ($student) {
                 animation: none !important;
             }
         }
+
+        /* Native Pull-to-Refresh Indicator */
+        #dsPullRefresh {
+            position: fixed;
+            top: 66px;
+            left: 50%;
+            transform: translate(-50%, -22px) scale(0.65);
+            z-index: 1050;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            background: rgba(255, 255, 255, 0.96);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid #e2e8f0;
+            border-radius: 999px;
+            padding: 7px 13px 7px 8px;
+            box-shadow: 0 10px 26px -6px rgba(15, 23, 42, 0.18);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.18s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        #dsPullRefresh.is-pulling {
+            transition: none;
+        }
+        #dsPullRefresh.is-ready {
+            border-color: #93c5fd;
+            box-shadow: 0 12px 28px -6px rgba(37, 99, 235, 0.28);
+        }
+        #dsPullRefresh.is-refreshing {
+            opacity: 1 !important;
+            transform: translate(-50%, 6px) scale(1) !important;
+        }
+        .ds-ptr-icon {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background: #eff6ff;
+            color: #1e3a8a;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.95rem;
+            transition: background-color 0.2s ease, color 0.2s ease, transform 0.15s ease;
+        }
+        #dsPullRefresh.is-ready .ds-ptr-icon {
+            background: #1e3a8a;
+            color: #ffffff;
+        }
+        #dsPullRefresh.is-refreshing .ds-ptr-icon svg {
+            animation: dsSpin 0.75s linear infinite;
+        }
+        .ds-ptr-label {
+            font-size: 0.76rem;
+            font-weight: 700;
+            color: #0f172a;
+            white-space: nowrap;
+        }
     </style>
 
     <!-- Load PWA script early in head so beforeinstallprompt is never missed -->
@@ -365,6 +423,15 @@ if ($student) {
 <body>
 
 <div id="dsTopProgress"></div>
+<div id="dsPullRefresh" aria-hidden="true">
+    <div class="ds-ptr-icon" id="dsPtrIcon">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+        </svg>
+    </div>
+    <span class="ds-ptr-label" id="dsPtrLabel">ખેંચો રિફ્રેશ કરવા</span>
+</div>
 
 <!-- Instant Brand Splash (First App Open Only) -->
 <div id="devangiSplash" role="status" aria-live="polite">
@@ -496,6 +563,78 @@ if ($student) {
             if (form && form.target === '_blank') return;
             if (topBar) topBar.classList.add('is-active');
         });
+
+        // Native Pull-to-Refresh on Touch Devices
+        var ptr = document.getElementById('dsPullRefresh');
+        var ptrIcon = document.getElementById('dsPtrIcon');
+        var ptrLabel = document.getElementById('dsPtrLabel');
+        if (ptr && container) {
+            var startY = 0;
+            var pulling = false;
+            var pullDist = 0;
+            var threshold = 72;
+
+            document.addEventListener('touchstart', function(e) {
+                if (e.touches.length !== 1 || window.scrollY > 0 || document.body.classList.contains('modal-open')) return;
+                startY = e.touches[0].clientY;
+                pulling = true;
+                pullDist = 0;
+            }, { passive: true });
+
+            document.addEventListener('touchmove', function(e) {
+                if (!pulling) return;
+                if (window.scrollY > 0) {
+                    pulling = false;
+                    return;
+                }
+                var dy = e.touches[0].clientY - startY;
+                if (dy <= 6) return;
+
+                pullDist = Math.min(108, dy * 0.46);
+                var progress = Math.min(1, pullDist / threshold);
+
+                ptr.classList.add('is-pulling');
+                ptr.style.opacity = String(Math.min(1, progress * 1.15));
+                ptr.style.transform = 'translate(-50%, ' + (-18 + pullDist * 0.34).toFixed(1) + 'px) scale(' + (0.72 + progress * 0.28).toFixed(3) + ')';
+                if (ptrIcon) {
+                    ptrIcon.style.transform = 'rotate(' + Math.round(progress * 270) + 'deg)';
+                }
+                container.style.transition = 'none';
+                container.style.transform = 'translateY(' + (pullDist * 0.28).toFixed(1) + 'px)';
+
+                if (pullDist >= threshold) {
+                    ptr.classList.add('is-ready');
+                    if (ptrLabel) ptrLabel.textContent = 'છોડો રિફ્રેશ કરવા';
+                } else {
+                    ptr.classList.remove('is-ready');
+                    if (ptrLabel) ptrLabel.textContent = 'ખેંચો રિફ્રેશ કરવા';
+                }
+            }, { passive: true });
+
+            document.addEventListener('touchend', function() {
+                if (!pulling) return;
+                pulling = false;
+                ptr.classList.remove('is-pulling');
+                container.style.transition = 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1)';
+                container.style.transform = '';
+
+                if (pullDist >= threshold) {
+                    ptr.classList.remove('is-ready');
+                    ptr.classList.add('is-refreshing');
+                    if (ptrIcon) ptrIcon.style.transform = '';
+                    if (ptrLabel) ptrLabel.textContent = 'રિફ્રેશ થઈ રહ્યું છે...';
+                    if (topBar) topBar.classList.add('is-active');
+                    setTimeout(function() {
+                        window.location.reload();
+                    }, 340);
+                } else {
+                    ptr.style.opacity = '0';
+                    ptr.style.transform = 'translate(-50%, -22px) scale(0.65)';
+                    ptr.classList.remove('is-ready');
+                }
+                pullDist = 0;
+            }, { passive: true });
+        }
     });
 })();
 </script>

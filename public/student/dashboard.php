@@ -160,22 +160,21 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
     </button>
 </div>
 
-<!-- Mobile Push Notification Opt-In Card (auto-shown when permission is default) -->
-<div id="pushNotifyCard" class="mb-3" style="display:none; background:#ffffff; border:1px solid #dbeafe; border-left:4px solid #2563eb; border-radius:16px; padding:14px 16px; box-shadow:0 4px 14px rgba(15,23,42,0.05);">
-    <div class="d-flex align-items-center justify-content-between gap-2">
-        <div class="d-flex align-items-center gap-2">
-            <div style="width:38px;height:38px;border-radius:10px;background:#eff6ff;color:#1e3a8a;display:flex;align-items:center;justify-content:center;font-size:1.2rem;flex-shrink:0;">
-                <i class="bi bi-bell-fill"></i>
-            </div>
-            <div>
-                <div class="fw-bold text-dark" style="font-size:0.9rem;">નોટિફિકેશન ચાલુ કરો</div>
-                <div class="text-muted" style="font-size:0.76rem;">ક્લાસની નોટિસ, રજા અને ફી અપડેટ્સ મોબાઇલમાં મેળવો</div>
-            </div>
+<!-- Mobile Push Notification Opt-In Card (shown whenever notifications are not ON) -->
+<div id="pushNotifyCard" class="pwa-install-card mb-3" style="display:none; background: linear-gradient(135deg, #064e3b 0%, #059669 55%, #10b981 100%); box-shadow: 0 12px 26px -6px rgba(5, 150, 105, 0.32);">
+    <div class="d-flex align-items-center gap-2">
+        <div style="background: rgba(255,255,255,0.18); width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem; flex-shrink: 0;">
+            <i class="bi bi-bell-fill"></i>
         </div>
-        <button type="button" class="btn btn-sm btn-primary rounded-pill px-3 fw-bold flex-shrink-0" onclick="enableStudentPushNotifications();">
-            Allow
-        </button>
+        <div>
+            <div class="fw-bold" style="font-size: 0.95rem;" id="pushNotifyTitle">નોટિફિકેશન ચાલુ કરો</div>
+            <div class="opacity-75" style="font-size: 0.78rem;" id="pushNotifyDesc">ક્લાસની નોટિસ, રજા અને ફી અપડેટ્સ મોબાઇલમાં મેળવો</div>
+        </div>
     </div>
+    <button type="button" id="pushNotifyBtn" class="pwa-install-big-btn" style="padding: 11px 14px; font-size: 0.95rem; color: #065f46;" onclick="enableStudentPushNotifications();">
+        <i class="bi bi-bell-fill"></i>
+        <span id="pushNotifyBtnText">નોટિફિકેશન ચાલુ કરો (Allow)</span>
+    </button>
 </div>
 
 <!-- Student ID Hero Card -->
