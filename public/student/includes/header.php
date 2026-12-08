@@ -88,6 +88,9 @@ if ($student) {
         if (sessionStorage.getItem('devangi_splash_seen') === '1') {
             document.documentElement.classList.add('ds-no-splash');
         }
+        if (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true || document.referrer.indexOf('android-app://') !== -1) {
+            document.documentElement.classList.add('ds-standalone');
+        }
     } catch (e) {}
     </script>
 
@@ -104,6 +107,11 @@ if ($student) {
             padding: 0;
         }
         html.ds-no-splash #devangiSplash {
+            display: none !important;
+        }
+        html.ds-standalone .pwa-install-trigger,
+        html.ds-standalone #pwaInstallBtn,
+        html.ds-standalone #pwaInstallCard {
             display: none !important;
         }
         #devangiSplash {
@@ -652,7 +660,22 @@ if ($student) {
             var newHeader = doc.querySelector('.app-header');
             var curHeader = document.querySelector('.app-header');
             if (newHeader && curHeader) {
-                curHeader.innerHTML = newHeader.innerHTML;
+                var newLeft = newHeader.querySelector('.header-left');
+                var curLeft = curHeader.querySelector('.header-left');
+                if (newLeft && curLeft) {
+                    curLeft.innerHTML = newLeft.innerHTML;
+                }
+                var newBell = newHeader.querySelector('a[href$="notices.php"]');
+                var curBell = curHeader.querySelector('a[href$="notices.php"]');
+                if (newBell && curBell) {
+                    var newDot = newBell.querySelector('.ds-bell-dot');
+                    var curDot = curBell.querySelector('.ds-bell-dot');
+                    if (newDot && !curDot) {
+                        curBell.appendChild(document.importNode(newDot, true));
+                    } else if (!newDot && curDot) {
+                        curDot.parentNode.removeChild(curDot);
+                    }
+                }
             }
 
             var newNav = doc.querySelector('.mobile-bottom-nav');
@@ -703,6 +726,9 @@ if ($student) {
 
             if (typeof window.dsInitFaceAvatars === 'function') {
                 window.dsInitFaceAvatars();
+            }
+            if (typeof window.dsCheckInstallState === 'function') {
+                window.dsCheckInstallState();
             }
         });
     }

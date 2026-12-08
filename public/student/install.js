@@ -46,11 +46,13 @@ window.addEventListener('beforeinstallprompt', (e) => {
 // Hide buttons if already running inside installed standalone app
 function checkInstallState() {
   if (isRunningStandalone()) {
+    document.documentElement.classList.add('ds-standalone');
     document.querySelectorAll('.pwa-install-trigger, #pwaInstallCard, #pwaInstallBtn').forEach(el => {
       el.style.display = 'none';
     });
   }
 }
+window.dsCheckInstallState = checkInstallState;
 
 // Master Install Trigger
 window.triggerPwaInstall = async function() {
