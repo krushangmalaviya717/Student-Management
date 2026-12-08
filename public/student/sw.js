@@ -1,13 +1,28 @@
-const CACHE_NAME = 'devangi-student-v10';
+const CACHE_NAME = 'devangi-student-v11';
 const ASSETS_TO_CACHE = [
-  '/public/student/login.php',
-  '/public/student/dashboard.php',
   '/public/student/assets/css/student.css',
+  '/public/student/install.js',
   '/public/student/assets/logo.png',
   '/public/student/assets/icon-192.png?v=9',
   '/public/student/assets/icon-512.png?v=9',
-  '/public/student/manifest.json'
+  '/public/student/manifest.json?v=10'
 ];
+
+function isStaticAsset(url) {
+  if (url.origin === self.location.origin) {
+    return (
+      url.pathname.startsWith('/public/student/assets/') ||
+      url.pathname === '/public/student/install.js' ||
+      url.pathname === '/public/student/manifest.json' ||
+      url.pathname === '/public/student/manifest.webmanifest'
+    );
+  }
+  return (
+    url.hostname === 'cdn.jsdelivr.net' ||
+    url.hostname === 'fonts.googleapis.com' ||
+    url.hostname === 'fonts.gstatic.com'
+  );
+}
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -41,6 +56,29 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
+
+  const url = new URL(e.request.url);
+
+  // Stale-While-Revalidate for static assets & CDN libraries (instant load, background refresh)
+  if (isStaticAsset(url)) {
+    e.respondWith(
+      caches.open(CACHE_NAME).then((cache) => {
+        return cache.match(e.request).then((cached) => {
+          const networkFetch = fetch(e.request).then((response) => {
+            if (response && response.ok) {
+              cache.put(e.request, response.clone());
+            }
+            return response;
+          }).catch(() => cached);
+
+          return cached || networkFetch;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-First for PHP/HTML pages with cache fallback when offline
   e.respondWith(
     fetch(e.request).catch(() => {
       return caches.match(e.request);

@@ -17,13 +17,16 @@ $latestUnreadNotice = null;
 if ($student) {
     try {
         $pdoHdr = db();
-        $pdoHdr->exec("
-            CREATE TABLE IF NOT EXISTS student_notice_reads (
-                student_id INT PRIMARY KEY,
-                last_read_notice_id INT NOT NULL DEFAULT 0,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-        ");
+        if (empty($_SESSION['ds_notice_table_ok'])) {
+            $pdoHdr->exec("
+                CREATE TABLE IF NOT EXISTS student_notice_reads (
+                    student_id INT PRIMARY KEY,
+                    last_read_notice_id INT NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            ");
+            $_SESSION['ds_notice_table_ok'] = 1;
+        }
         $stHdrId = (int)$student['id'];
         $stHdrBatch = $student['joined_batch_id'] ?? null;
 
@@ -61,16 +64,26 @@ if ($student) {
     <title><?= htmlspecialchars($pageTitle ?? 'Devangi Student') ?></title>
     
     <!-- PWA Manifest & Meta Tags -->
-    <link rel="manifest" href="/public/student/manifest.json?v=9">
-    <meta name="theme-color" content="#1e3a8a">
+    <link rel="manifest" href="/public/student/manifest.json?v=10">
+    <meta name="theme-color" content="#0f172a">
     <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Devangi Student">
     <link rel="icon" type="image/png" sizes="192x192" href="/public/student/assets/icon-192.png?v=9">
     <link rel="apple-touch-icon" href="/public/student/assets/icon-192.png?v=9">
     <link rel="apple-touch-icon" sizes="180x180" href="/public/student/assets/icon-192.png?v=9">
 
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preload" as="image" href="/public/student/assets/logo.png">
+
     <script>
+    window.__dsDeferredPrompt = null;
+    window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        window.__dsDeferredPrompt = e;
+    });
     try {
         if (sessionStorage.getItem('devangi_splash_seen') === '1') {
             document.documentElement.classList.add('ds-no-splash');
@@ -80,7 +93,12 @@ if ($student) {
 
     <!-- Critical Inline Splash & Skeleton Loader CSS -->
     <style>
-        html, body {
+        html {
+            background-color: #0f172a;
+            margin: 0;
+            padding: 0;
+        }
+        html.ds-no-splash, body {
             background-color: #f8fafc;
             margin: 0;
             padding: 0;
@@ -101,9 +119,9 @@ if ($student) {
             justify-content: center;
             padding: 24px;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-                        transform 0.42s cubic-bezier(0.22, 1, 0.36, 1),
-                        visibility 0.42s ease;
+            transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+                        transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+                        visibility 0.28s ease;
         }
         #devangiSplash.is-hidden {
             opacity: 0;
@@ -180,17 +198,15 @@ if ($student) {
             display: inline-flex;
             align-items: center;
             gap: 10px;
-            background: rgba(255, 255, 255, 0.1);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            border: 1px solid rgba(255, 255, 255, 0.18);
+            background: rgba(255, 255, 255, 0.14);
+            border: 1px solid rgba(255, 255, 255, 0.2);
             border-radius: 999px;
             padding: 8px 18px;
             box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
             font-size: 0.82rem;
             font-weight: 600;
             color: #e2e8f0;
-            animation: dsFadeUp 0.5s 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+            animation: dsFadeUp 0.38s 0.12s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .ds-dots {
             display: inline-flex;
@@ -303,35 +319,42 @@ if ($student) {
             40% { transform: scale(1); opacity: 1; }
         }
 
-        /* Smooth Tab & Page Transitions */
-        .container-app {
-            will-change: opacity, transform;
+        /* Smooth GPU-Accelerated Tab & Page Transitions */
+        .container-app.ds-enter-default,
+        .container-app.ds-enter-right,
+        .container-app.ds-enter-left {
+            will-change: transform, opacity;
+            backface-visibility: hidden;
         }
         .container-app.ds-enter-default {
-            animation: dsPageEnter 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+            animation: dsPageEnter 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .container-app.ds-enter-right {
-            animation: dsSlideFromRight 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+            animation: dsSlideFromRight 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
         .container-app.ds-enter-left {
-            animation: dsSlideFromLeft 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+            animation: dsSlideFromLeft 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
         }
-        .container-app.ds-tab-exit {
-            opacity: 0;
-            transform: translateY(6px) scale(0.99);
-            transition: opacity 0.14s ease, transform 0.14s ease;
+        /* Avoid double-animating cards vertically while sliding horizontally between tabs */
+        .container-app.ds-enter-right .ds-stagger > *,
+        .container-app.ds-enter-left .ds-stagger > * {
+            animation: none !important;
+        }
+        .container-app.ds-tab-pending {
+            opacity: 0.72;
+            transition: opacity 0.12s ease;
         }
         @keyframes dsPageEnter {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
+            from { opacity: 0; transform: translate3d(0, 6px, 0); }
+            to { opacity: 1; transform: translate3d(0, 0, 0); }
         }
         @keyframes dsSlideFromRight {
-            from { opacity: 0; transform: translateX(18px); }
-            to { opacity: 1; transform: translateX(0); }
+            from { opacity: 0; transform: translate3d(16px, 0, 0); }
+            to { opacity: 1; transform: translate3d(0, 0, 0); }
         }
         @keyframes dsSlideFromLeft {
-            from { opacity: 0; transform: translateX(-18px); }
-            to { opacity: 1; transform: translateX(0); }
+            from { opacity: 0; transform: translate3d(-16px, 0, 0); }
+            to { opacity: 1; transform: translate3d(0, 0, 0); }
         }
         @media (prefers-reduced-motion: reduce) {
             .container-app.ds-enter-default,
@@ -351,9 +374,7 @@ if ($student) {
             display: flex;
             align-items: center;
             gap: 8px;
-            background: rgba(255, 255, 255, 0.96);
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
+            background: rgba(255, 255, 255, 0.97);
             border: 1px solid #e2e8f0;
             border-radius: 999px;
             padding: 7px 13px 7px 8px;
@@ -400,8 +421,6 @@ if ($student) {
         }
     </style>
 
-    <!-- Load PWA script early in head so beforeinstallprompt is never missed -->
-    <script src="/public/student/install.js?v=<?= time() ?>"></script>
     <script>
     function studentGoBack(e, fallbackUrl) {
         if (window.history.length > 1 && document.referrer && document.referrer.indexOf(window.location.host) !== -1) {
@@ -412,13 +431,7 @@ if ($student) {
         return true;
     }
     </script>
-
-    <!-- Bootstrap 5 CSS & Icons -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
-    
-    <!-- Custom Student CSS with Cache Busting -->
-    <link rel="stylesheet" href="/public/student/assets/css/student.css?v=<?= time() ?>">
+    <script defer src="/public/student/install.js?v=<?= @filemtime(__DIR__ . '/../install.js') ?: 11 ?>"></script>
 </head>
 <body>
 
@@ -450,6 +463,12 @@ if ($student) {
     </div>
     <div class="ds-splash-footer">Student Management Portal</div>
 </div>
+
+<!-- Load stylesheets after splash markup so splash paints immediately with zero black screen -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Gujarati:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
+<link rel="stylesheet" href="/public/student/assets/css/student.css?v=<?= @filemtime(__DIR__ . '/../assets/css/student.css') ?: 11 ?>">
 <script>
 (function() {
     var splash = document.getElementById('devangiSplash');
@@ -460,15 +479,66 @@ if ($student) {
 
     function hideSplash() {
         if (!splash) return;
+        document.documentElement.style.backgroundColor = '#f8fafc';
         var elapsed = Date.now() - splashStartedAt;
-        var delay = firstOpen ? Math.max(0, 520 - elapsed) : 0;
+        var delay = firstOpen ? Math.max(0, 180 - elapsed) : 0;
         setTimeout(function() {
             splash.classList.add('is-hidden');
         }, delay);
     }
 
+    var SOFT_NAV_PAGES = [
+        '/public/student/dashboard.php',
+        '/public/student/queue.php',
+        '/public/student/fees.php',
+        '/public/student/profile.php',
+        '/public/student/notices.php',
+        '/public/student/requests.php',
+        '/public/student/info.php'
+    ];
+    var prefetchCache = Object.create(null);
+    var activeNavAbort = null;
+
+    function isSoftNavUrl(href) {
+        if (!href) return false;
+        try {
+            var u = new URL(href, window.location.origin);
+            if (u.origin !== window.location.origin) return false;
+            return SOFT_NAV_PAGES.indexOf(u.pathname) !== -1;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    function prefetchUrl(url) {
+        if (!url || !isSoftNavUrl(url)) return;
+        var abs = new URL(url, window.location.origin).href;
+        if (abs === window.location.href) return;
+        var existing = prefetchCache[abs];
+        if (existing && (Date.now() - existing.ts) < 4000) return;
+        prefetchCache[abs] = {
+            ts: Date.now(),
+            promise: fetch(abs, { credentials: 'same-origin', headers: { 'X-DS-Soft-Nav': '1' } })
+                .then(function(res) { return res.ok ? res.text().then(function(html) { return { url: res.url, html: html }; }) : null; })
+                .catch(function() { return null; })
+        };
+    }
+
+    function applyEnterAnim(container, dir) {
+        if (!container) return;
+        container.classList.remove('ds-enter-default', 'ds-enter-right', 'ds-enter-left', 'ds-tab-pending');
+        void container.offsetWidth;
+        var cls = dir === 'right' ? 'ds-enter-right' : (dir === 'left' ? 'ds-enter-left' : 'ds-enter-default');
+        container.classList.add(cls);
+        container.addEventListener('animationend', function onEnd() {
+            container.classList.remove(cls);
+            container.removeEventListener('animationend', onEnd);
+        }, { once: true });
+    }
+
     function startContentSkeleton(clickedNavItem) {
         var container = document.querySelector('.container-app');
+        if (topBar) topBar.classList.add('is-active');
         if (clickedNavItem) {
             var allNav = Array.prototype.slice.call(document.querySelectorAll('.mobile-bottom-nav .nav-item'));
             var currentIdx = allNav.findIndex(function(el) { return el.classList.contains('active'); });
@@ -487,16 +557,15 @@ if ($student) {
             clickedNavItem.classList.add('active');
         }
         if (container) {
-            container.classList.add('ds-tab-exit');
+            container.classList.add('ds-tab-pending');
         }
         clearTimeout(skeletonTimer);
         skeletonTimer = setTimeout(function() {
-            if (topBar) topBar.classList.add('is-active');
             if (container) {
-                container.classList.remove('ds-tab-exit');
+                container.classList.remove('ds-tab-pending');
                 document.body.classList.add('ds-content-loading');
             }
-        }, 120);
+        }, 180);
     }
 
     function stopContentSkeleton() {
@@ -504,7 +573,7 @@ if ($student) {
         document.body.classList.remove('ds-content-loading');
         var container = document.querySelector('.container-app');
         if (container) {
-            container.classList.remove('ds-tab-exit');
+            container.classList.remove('ds-tab-pending');
         }
         if (topBar) {
             topBar.classList.remove('is-active');
@@ -512,16 +581,142 @@ if ($student) {
         }
     }
 
+    function softNavigate(targetHref, navItem, pushHistory, forcedDir) {
+        var absUrl = new URL(targetHref, window.location.origin).href;
+        if (absUrl === window.location.href && !forcedDir) {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+        }
+
+        var dir = forcedDir || null;
+        if (!dir && navItem) {
+            var allNav = Array.prototype.slice.call(document.querySelectorAll('.mobile-bottom-nav .nav-item'));
+            var currentIdx = allNav.findIndex(function(el) { return el.classList.contains('active'); });
+            var nextIdx = allNav.indexOf(navItem);
+            if (currentIdx !== -1 && nextIdx !== -1 && currentIdx !== nextIdx) {
+                dir = nextIdx > currentIdx ? 'right' : 'left';
+            }
+        }
+
+        if (activeNavAbort) {
+            try { activeNavAbort.abort(); } catch (e) {}
+            activeNavAbort = null;
+        }
+
+        startContentSkeleton(navItem);
+        try { sessionStorage.removeItem('ds_tab_dir'); } catch (e) {}
+
+        var cached = prefetchCache[absUrl];
+        var fetchPromise;
+        if (cached && (Date.now() - cached.ts) < 4000) {
+            delete prefetchCache[absUrl];
+            fetchPromise = cached.promise;
+        } else {
+            var ctrl = ('AbortController' in window) ? new AbortController() : null;
+            activeNavAbort = ctrl;
+            fetchPromise = fetch(absUrl, {
+                credentials: 'same-origin',
+                signal: ctrl ? ctrl.signal : undefined,
+                headers: { 'X-DS-Soft-Nav': '1' }
+            }).then(function(res) {
+                if (!res.ok) return null;
+                return res.text().then(function(html) { return { url: res.url, html: html }; });
+            }).catch(function(err) {
+                if (err && err.name === 'AbortError') return { aborted: true };
+                return null;
+            });
+        }
+
+        fetchPromise.then(function(result) {
+            if (result && result.aborted) return;
+            if (!result || !result.html) {
+                window.location.href = absUrl;
+                return;
+            }
+            if (result.url && !isSoftNavUrl(result.url)) {
+                window.location.href = result.url;
+                return;
+            }
+
+            var parser = new DOMParser();
+            var doc = parser.parseFromString(result.html, 'text/html');
+            var newContainer = doc.querySelector('.container-app');
+            var curContainer = document.querySelector('.container-app');
+            if (!newContainer || !curContainer) {
+                window.location.href = absUrl;
+                return;
+            }
+
+            if (doc.title) document.title = doc.title;
+
+            var newHeader = doc.querySelector('.app-header');
+            var curHeader = document.querySelector('.app-header');
+            if (newHeader && curHeader) {
+                curHeader.innerHTML = newHeader.innerHTML;
+            }
+
+            var newNav = doc.querySelector('.mobile-bottom-nav');
+            var curNav = document.querySelector('.mobile-bottom-nav');
+            if (newNav && curNav) {
+                curNav.innerHTML = newNav.innerHTML;
+            }
+
+            var skel = curContainer.querySelector('#devangiContentSkeleton');
+            var scripts = [];
+            var frag = document.createDocumentFragment();
+            Array.prototype.slice.call(newContainer.childNodes).forEach(function(node) {
+                if (node.nodeType === 1 && node.id === 'devangiContentSkeleton') return;
+                if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
+                    scripts.push(node.textContent || '');
+                    return;
+                }
+                if (node.nodeType === 1) {
+                    var innerScripts = node.querySelectorAll('script');
+                    innerScripts.forEach(function(s) {
+                        scripts.push(s.textContent || '');
+                        s.parentNode.removeChild(s);
+                    });
+                }
+                frag.appendChild(document.importNode(node, true));
+            });
+
+            stopContentSkeleton();
+            while (curContainer.firstChild) {
+                curContainer.removeChild(curContainer.firstChild);
+            }
+            if (skel) curContainer.appendChild(skel);
+            curContainer.appendChild(frag);
+
+            if (pushHistory !== false) {
+                history.pushState({ dsSoftNav: true, url: result.url || absUrl }, '', result.url || absUrl);
+            }
+            window.scrollTo(0, 0);
+            applyEnterAnim(curContainer, dir);
+
+            scripts.forEach(function(code) {
+                if (!code.trim()) return;
+                var s = document.createElement('script');
+                s.textContent = code;
+                document.body.appendChild(s);
+                document.body.removeChild(s);
+            });
+
+            if (typeof window.dsInitFaceAvatars === 'function') {
+                window.dsInitFaceAvatars();
+            }
+        });
+    }
+
     if (firstOpen) {
-        if (document.readyState === 'complete') {
+        if (document.readyState !== 'loading') {
             try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
             hideSplash();
         } else {
-            window.addEventListener('load', function() {
+            document.addEventListener('DOMContentLoaded', function() {
                 try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
                 hideSplash();
-            });
-            setTimeout(hideSplash, 4500);
+            }, { once: true });
+            setTimeout(hideSplash, 1800);
         }
     } else {
         hideSplash();
@@ -531,6 +726,12 @@ if ($student) {
         if (e.persisted) {
             hideSplash();
             stopContentSkeleton();
+        }
+    });
+
+    window.addEventListener('popstate', function() {
+        if (isSoftNavUrl(window.location.href) && document.querySelector('.container-app')) {
+            softNavigate(window.location.href, null, false, 'left');
         }
     });
 
@@ -544,17 +745,30 @@ if ($student) {
                 dir = sessionStorage.getItem('ds_tab_dir');
                 sessionStorage.removeItem('ds_tab_dir');
             } catch (e) {}
-            container.classList.add(dir === 'right' ? 'ds-enter-right' : (dir === 'left' ? 'ds-enter-left' : 'ds-enter-default'));
+            applyEnterAnim(container, dir);
         }
+
+        document.addEventListener('pointerdown', function(e) {
+            var a = e.target.closest('a[href]');
+            if (!a) return;
+            var href = a.getAttribute('href') || '';
+            if (a.target === '_blank' || a.hasAttribute('download') || !isSoftNavUrl(href)) return;
+            prefetchUrl(href);
+        }, { passive: true });
 
         document.addEventListener('click', function(e) {
             var a = e.target.closest('a[href]');
             if (!a) return;
             var href = a.getAttribute('href') || '';
-            if (a.target === '_blank' || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('tel:') || href.startsWith('mailto:')) return;
+            if (a.target === '_blank' || a.hasAttribute('download') || href.startsWith('#') || href.startsWith('javascript:') || href.startsWith('tel:') || href.startsWith('mailto:')) return;
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 
             var navItem = a.closest('.mobile-bottom-nav .nav-item');
+            if (isSoftNavUrl(href) && document.querySelector('.container-app')) {
+                e.preventDefault();
+                softNavigate(href, navItem, true, null);
+                return;
+            }
             startContentSkeleton(navItem);
         });
 
@@ -564,7 +778,7 @@ if ($student) {
             if (topBar) topBar.classList.add('is-active');
         });
 
-        // Native Pull-to-Refresh on Touch Devices
+        // Native Pull-to-Refresh on Touch Devices (rAF throttled)
         var ptr = document.getElementById('dsPullRefresh');
         var ptrIcon = document.getElementById('dsPtrIcon');
         var ptrLabel = document.getElementById('dsPtrLabel');
@@ -573,6 +787,7 @@ if ($student) {
             var pulling = false;
             var pullDist = 0;
             var threshold = 72;
+            var ptrRaf = 0;
 
             document.addEventListener('touchstart', function(e) {
                 if (e.touches.length !== 1 || window.scrollY > 0 || document.body.classList.contains('modal-open')) return;
@@ -588,34 +803,39 @@ if ($student) {
                     return;
                 }
                 var dy = e.touches[0].clientY - startY;
-                if (dy <= 6) return;
+                if (dy <= 8) return;
 
                 pullDist = Math.min(108, dy * 0.46);
-                var progress = Math.min(1, pullDist / threshold);
+                if (ptrRaf) return;
+                ptrRaf = requestAnimationFrame(function() {
+                    ptrRaf = 0;
+                    if (!pulling) return;
+                    var progress = Math.min(1, pullDist / threshold);
 
-                ptr.classList.add('is-pulling');
-                ptr.style.opacity = String(Math.min(1, progress * 1.15));
-                ptr.style.transform = 'translate(-50%, ' + (-18 + pullDist * 0.34).toFixed(1) + 'px) scale(' + (0.72 + progress * 0.28).toFixed(3) + ')';
-                if (ptrIcon) {
-                    ptrIcon.style.transform = 'rotate(' + Math.round(progress * 270) + 'deg)';
-                }
-                container.style.transition = 'none';
-                container.style.transform = 'translateY(' + (pullDist * 0.28).toFixed(1) + 'px)';
+                    ptr.classList.add('is-pulling');
+                    ptr.style.opacity = String(Math.min(1, progress * 1.15));
+                    ptr.style.transform = 'translate(-50%, ' + (-18 + pullDist * 0.34).toFixed(1) + 'px) scale(' + (0.72 + progress * 0.28).toFixed(3) + ')';
+                    if (ptrIcon) {
+                        ptrIcon.style.transform = 'rotate(' + Math.round(progress * 270) + 'deg)';
+                    }
+                    container.style.transition = 'none';
+                    container.style.transform = 'translate3d(0, ' + (pullDist * 0.28).toFixed(1) + 'px, 0)';
 
-                if (pullDist >= threshold) {
-                    ptr.classList.add('is-ready');
-                    if (ptrLabel) ptrLabel.textContent = 'છોડો રિફ્રેશ કરવા';
-                } else {
-                    ptr.classList.remove('is-ready');
-                    if (ptrLabel) ptrLabel.textContent = 'ખેંચો રિફ્રેશ કરવા';
-                }
+                    if (pullDist >= threshold) {
+                        ptr.classList.add('is-ready');
+                        if (ptrLabel) ptrLabel.textContent = 'છોડો રિફ્રેશ કરવા';
+                    } else {
+                        ptr.classList.remove('is-ready');
+                        if (ptrLabel) ptrLabel.textContent = 'ખેંચો રિફ્રેશ કરવા';
+                    }
+                });
             }, { passive: true });
 
             document.addEventListener('touchend', function() {
                 if (!pulling) return;
                 pulling = false;
                 ptr.classList.remove('is-pulling');
-                container.style.transition = 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1)';
+                container.style.transition = 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)';
                 container.style.transform = '';
 
                 if (pullDist >= threshold) {
@@ -626,7 +846,7 @@ if ($student) {
                     if (topBar) topBar.classList.add('is-active');
                     setTimeout(function() {
                         window.location.reload();
-                    }, 340);
+                    }, 180);
                 } else {
                     ptr.style.opacity = '0';
                     ptr.style.transform = 'translate(-50%, -22px) scale(0.65)';

@@ -35,7 +35,7 @@ $notices = $stmtNotices->fetchAll();
         <div class="ds-feed-group" id="dsNoticeList">
             <?php foreach ($notices as $idx => $n):
                 $prio = $n['priority'] ?? 'normal';
-                $delay = min(0.24, $idx * 0.04);
+                $delay = min(0.12, $idx * 0.02);
                 $dotClass = $prio === 'urgent' ? 'is-urgent' : ($prio === 'important' ? 'is-important' : '');
             ?>
                 <article class="ds-feed-row" data-priority="<?= htmlspecialchars($prio) ?>" style="animation-delay: <?= number_format($delay, 2, '.', '') ?>s;">
@@ -80,19 +80,19 @@ function filterNotices(priority, btn) {
     var visible = 0;
     items.forEach(function(item) {
         var match = (priority === 'all' || item.getAttribute('data-priority') === priority);
-        if (match) {
-            item.style.display = '';
-            item.style.animation = 'none';
-            item.offsetHeight;
-            item.style.animation = 'dsFeedIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both';
-            visible++;
-        } else {
-            item.style.display = 'none';
-        }
+        item.style.animation = 'none';
+        item.style.display = match ? '' : 'none';
+        if (match) visible++;
     });
 
     if (listGroup) {
         listGroup.style.display = visible === 0 ? 'none' : 'flex';
+        if (visible > 0) {
+            listGroup.classList.remove('ds-feed-anim');
+            requestAnimationFrame(function() {
+                listGroup.classList.add('ds-feed-anim');
+            });
+        }
     }
     var emptyEl = document.getElementById('dsNoticeEmptyFilter');
     if (emptyEl) {

@@ -197,9 +197,10 @@ function onRequestTypeChange(val) {
         reasonInput.placeholder = 'રજા પાડવાનું અથવા કોર્સ લંબાવવાનું કારણ જણાવો...';
     }
 }
-document.addEventListener('DOMContentLoaded', function() {
-    onRequestTypeChange(document.getElementById('reqTypeSelect').value);
-});
+var reqSelect = document.getElementById('reqTypeSelect');
+if (reqSelect) {
+    onRequestTypeChange(reqSelect.value);
+}
 </script>
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

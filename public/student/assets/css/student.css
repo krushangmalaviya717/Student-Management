@@ -1,6 +1,4 @@
-﻿@import url('https://fonts.googleapis.com/css2?family=Anek+Gujarati:wght@300;400;500;600;700;800&display=swap');
-
-:root {
+﻿:root {
   --primary: #1e3a8a;          /* Executive Royal Navy */
   --primary-accent: #2563eb;   /* Sapphire Blue */
   --primary-light: #eff6ff;
@@ -23,8 +21,12 @@
   box-sizing: border-box;
 }
 
+a, button, .nav-item, .btn, .action-card {
+  touch-action: manipulation;
+}
+
 body {
-  font-family: 'Anek Gujarati', sans-serif;
+  font-family: 'Anek Gujarati', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background-color: var(--bg-color);
   color: var(--text-dark);
   margin: 0;
@@ -37,9 +39,7 @@ body {
 .app-header {
   max-width: 480px;
   margin: 0 auto;
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(255, 255, 255, 0.98);
   padding: 14px 18px;
   position: sticky;
   top: 0;
@@ -271,12 +271,12 @@ body {
   position: fixed;
   bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   left: 50%;
-  transform: translateX(-50%);
+  transform: translate3d(-50%, 0, 0);
+  will-change: transform;
+  backface-visibility: hidden;
   width: calc(100% - 32px);
   max-width: 420px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(22px) saturate(180%);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  background: rgba(255, 255, 255, 0.97);
   display: flex;
   justify-content: space-around;
   align-items: center;
@@ -299,21 +299,23 @@ body {
   font-weight: 600;
   padding: 7px 10px;
   border-radius: 22px;
-  transition: color 0.22s ease, background-color 0.22s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
   flex: 1;
+  user-select: none;
+  -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
 
 .mobile-bottom-nav .nav-item:active {
-  transform: scale(0.93);
+  transform: scale(0.94);
 }
 
 .mobile-bottom-nav .nav-item i {
   font-size: 1.22rem;
   line-height: 1;
   margin-bottom: 3px;
-  transition: transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.22s ease;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), color 0.15s ease;
 }
 
 .mobile-bottom-nav .nav-item.active {
@@ -324,7 +326,7 @@ body {
 }
 
 .mobile-bottom-nav .nav-item.active i {
-  transform: translateY(-1px) scale(1.05);
+  transform: translate3d(0, -1px, 0) scale(1.06);
   color: #1e3a8a;
 }
 
@@ -399,7 +401,7 @@ body {
   font-size: 0.95rem;
   font-family: inherit;
   color: var(--text-dark);
-  transition: all 0.25s ease;
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .form-control-app:focus {
@@ -422,7 +424,8 @@ body {
   font-family: inherit;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(30, 58, 138, 0.25);
-  transition: all 0.2s ease;
+  transition: transform 0.14s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -518,7 +521,8 @@ body {
   text-decoration: none;
   border: 1px solid #e2e8f0;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
+  -webkit-tap-highlight-color: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -544,7 +548,7 @@ body {
   justify-content: center;
   margin: 0 auto 10px auto;
   font-size: 1.35rem;
-  transition: all 0.25s ease;
+  transition: background-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
 }
 
 /* 1. Profile Tile - Royal Sapphire */
@@ -677,18 +681,18 @@ body {
 
 /* ================= PREMIUM DASHBOARD UI ================= */
 .ds-stagger > * {
-  animation: dsCardUp 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: dsCardUp 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-.ds-stagger > *:nth-child(1) { animation-delay: 0.02s; }
-.ds-stagger > *:nth-child(2) { animation-delay: 0.07s; }
-.ds-stagger > *:nth-child(3) { animation-delay: 0.12s; }
-.ds-stagger > *:nth-child(4) { animation-delay: 0.17s; }
-.ds-stagger > *:nth-child(5) { animation-delay: 0.22s; }
-.ds-stagger > *:nth-child(6) { animation-delay: 0.27s; }
+.ds-stagger > *:nth-child(1) { animation-delay: 0s; }
+.ds-stagger > *:nth-child(2) { animation-delay: 0.015s; }
+.ds-stagger > *:nth-child(3) { animation-delay: 0.03s; }
+.ds-stagger > *:nth-child(4) { animation-delay: 0.045s; }
+.ds-stagger > *:nth-child(5) { animation-delay: 0.06s; }
+.ds-stagger > *:nth-child(6) { animation-delay: 0.075s; }
 
 @keyframes dsCardUp {
-  from { opacity: 0; transform: translateY(12px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .ds-notice-banner {
@@ -808,7 +812,6 @@ img.ds-face-avatar {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-  backdrop-filter: blur(8px);
 }
 .ds-hero-status .ds-status-dot {
   width: 7px;
@@ -911,7 +914,7 @@ img.ds-face-avatar {
   stroke: url(#dsRingGrad);
   stroke-width: 7;
   stroke-linecap: round;
-  transition: stroke-dashoffset 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: stroke-dashoffset 0.55s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .ds-ring-center {
@@ -1090,7 +1093,15 @@ img.ds-face-avatar {
   padding: 7px 8px;
   border-radius: 9px;
   cursor: pointer;
-  transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, transform 0.1s ease;
+}
+
+.ds-seg-btn:active {
+  transform: scale(0.97);
 }
 
 .ds-seg-btn.active {
@@ -1106,14 +1117,18 @@ img.ds-face-avatar {
   gap: 10px;
 }
 
+.ds-feed-group.ds-feed-anim {
+  animation: dsFeedIn 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .ds-feed-row {
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 14px;
   padding: 14px 16px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
-  animation: dsFeedIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 0.12s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+  animation: dsFeedIn 0.14s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .ds-feed-row:active {
@@ -1122,8 +1137,8 @@ img.ds-face-avatar {
 }
 
 @keyframes dsFeedIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
 }
 
 .ds-feed-top {

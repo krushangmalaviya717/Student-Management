@@ -1,8 +1,22 @@
 // Devangi Student PWA Installation & Update Manager v6
 const DEVANGI_APP_VERSION = '2.1.0';
 const DEVANGI_VERSION_KEY = 'devangi_app_seen_version';
-let deferredPrompt = null;
+let deferredPrompt = window.__dsDeferredPrompt || null;
 let waitingWorker = null;
+
+function showPwaInstallTriggers() {
+  document.querySelectorAll('.pwa-install-trigger, #pwaInstallCard, #pwaInstallBtn').forEach(el => {
+    el.style.display = '';
+  });
+}
+
+if (deferredPrompt) {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', showPwaInstallTriggers, { once: true });
+  } else {
+    showPwaInstallTriggers();
+  }
+}
 
 // Standalone mode check (is app already installed and running?)
 function isRunningStandalone() {

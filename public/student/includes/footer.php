@@ -59,10 +59,10 @@ $isJoinedNav = !empty($stNav['entry_date']) || !empty($stNav['joined_batch_id'])
 </div>
 
 <!-- Bootstrap JS -->
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
 <script>
-(function() {
+window.dsInitFaceAvatars = function() {
     if (!('FaceDetector' in window)) return;
     var imgs = document.querySelectorAll('img.ds-face-avatar');
     if (!imgs.length) return;
@@ -73,6 +73,8 @@ $isJoinedNav = !empty($stNav['entry_date']) || !empty($stNav['joined_batch_id'])
         return;
     }
     imgs.forEach(function(img) {
+        if (img.dataset.dsFaceBound === '1') return;
+        img.dataset.dsFaceBound = '1';
         function frameFace() {
             if (!img.naturalWidth || !img.naturalHeight) return;
             detector.detect(img).then(function(faces) {
@@ -95,7 +97,8 @@ $isJoinedNav = !empty($stNav['entry_date']) || !empty($stNav['joined_batch_id'])
             img.addEventListener('load', frameFace, { once: true });
         }
     });
-})();
+};
+window.dsInitFaceAvatars();
 </script>
 
 </body>
