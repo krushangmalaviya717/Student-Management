@@ -1524,3 +1524,10 @@ html[data-theme="dark"] .bg-light {
   color: var(--text-dark) !important;
   border-color: var(--border-color) !important;
 }
+
+/* Native App Feel: Disable Pinch-to-Zoom & Double-Tap Zoom */
+html, body {
+  touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior-y: contain;
+}

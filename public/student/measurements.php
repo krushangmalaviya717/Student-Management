@@ -9,10 +9,12 @@ reload_student_session();
 $s = current_student();
 $studentId = (int)$s['id'];
 
-MeasurementService::ensureSchema();
+$templates = MeasurementService::getActiveTemplates();
+$tplBySlug = [];
+foreach ($templates as $t) {
+    $tplBySlug[$t['slug']] = $t;
+}
 $pdo = db();
-$categories = MeasurementService::categories();
-$fields = MeasurementService::fields();
 
 $msg = null;
 $error = null;
@@ -21,32 +23,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
     if ($action === 'save_measurement') {
         $editId = (int)($_POST['measurement_id'] ?? 0);
-        $title = trim((string)($_POST['title'] ?? ''));
-        $cat = $_POST['category'] ?? 'blouse';
-        if (!isset($categories[$cat])) $cat = 'other';
+        $personName = trim((string)($_POST['person_name'] ?? ''));
+        $cat = trim((string)($_POST['category'] ?? ''));
+        $tpl = $tplBySlug[$cat] ?? ($templates[0] ?? null);
+        $catSlug = $tpl ? $tpl['slug'] : ($cat ?: 'other');
+        $title = trim((string)($_POST['title'] ?? '')) ?: ($tpl ? $tpl['name'] : 'માપ');
         $notes = trim((string)($_POST['notes'] ?? ''));
 
+        $fieldLabels = $_POST['field_label'] ?? [];
+        $fieldVals = $_POST['field_val'] ?? [];
         $vals = [];
-        foreach ($fields as $k => $lbl) {
-            $v = trim((string)($_POST['m_' . $k] ?? ''));
-            if ($v !== '') {
-                $vals[$k] = $v;
+        $invalidNum = false;
+
+        if (is_array($fieldLabels) && is_array($fieldVals)) {
+            foreach ($fieldLabels as $i => $lbl) {
+                $lbl = trim((string)$lbl);
+                $v = trim((string)($fieldVals[$i] ?? ''));
+                if ($lbl === '' || $v === '') continue;
+                if (!preg_match('/^\d+(\.\d{1,2})?$/', $v) || (float)$v <= 0 || (float)$v > 150) {
+                    $invalidNum = true;
+                    break;
+                }
+                $vals[$lbl] = $v;
             }
         }
 
-        if ($title === '') {
-            $error = 'મહેરબાની કરીને માપનું નામ લખો (દા.ત. મારો બ્લાઉઝ માપ).';
-        } elseif (empty($vals)) {
+        $extraLabels = $_POST['extra_label'] ?? [];
+        $extraVals = $_POST['extra_val'] ?? [];
+        $extras = [];
+        if (!$invalidNum && is_array($extraLabels) && is_array($extraVals)) {
+            foreach ($extraLabels as $i => $lbl) {
+                $lbl = trim((string)$lbl);
+                $v = trim((string)($extraVals[$i] ?? ''));
+                if ($lbl === '' && $v === '') continue;
+                if ($lbl === '' || $v === '' || !preg_match('/^\d+(\.\d{1,2})?$/', $v) || (float)$v <= 0 || (float)$v > 150) {
+                    $invalidNum = true;
+                    break;
+                }
+                $extras[$lbl] = $v;
+            }
+        }
+
+        if ($personName === '') {
+            $error = 'મહેરબાની કરીને "કોનું માપ છે?" (નામ) દાખલ કરો.';
+        } elseif ($invalidNum) {
+            $error = 'બધા માપ ફક્ત ઇંચમાં (અંકોમાં, દા.ત. 36 અથવા 36.5) દાખલ કરો.';
+        } elseif (empty($vals) && empty($extras)) {
             $error = 'ઓછામાં ઓછું એક માપ દાખલ કરો.';
         } else {
             $json = json_encode($vals, JSON_UNESCAPED_UNICODE);
+            $extraJson = !empty($extras) ? json_encode($extras, JSON_UNESCAPED_UNICODE) : null;
             if ($editId > 0) {
-                $stmt = $pdo->prepare("UPDATE student_measurements SET title = ?, category = ?, measurements_json = ?, notes = ? WHERE id = ? AND student_id = ?");
-                $stmt->execute([$title, $cat, $json, $notes ?: null, $editId, $studentId]);
+                $stmt = $pdo->prepare("UPDATE student_measurements SET person_name = ?, title = ?, category = ?, measurements_json = ?, extra_fields_json = ?, notes = ? WHERE id = ? AND student_id = ?");
+                $stmt->execute([$personName, $title, $catSlug, $json, $extraJson, $notes ?: null, $editId, $studentId]);
                 $msg = 'માપ સફળતાપૂર્વક અપડેટ થઈ ગયું છે.';
             } else {
-                $stmt = $pdo->prepare("INSERT INTO student_measurements (student_id, title, category, measurements_json, notes) VALUES (?, ?, ?, ?, ?)");
-                $stmt->execute([$studentId, $title, $cat, $json, $notes ?: null]);
+                $stmt = $pdo->prepare("INSERT INTO student_measurements (student_id, person_name, title, category, measurements_json, extra_fields_json, notes) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                $stmt->execute([$studentId, $personName, $title, $catSlug, $json, $extraJson, $notes ?: null]);
                 $msg = 'નવું માપ તમારી માપ બુકમાં સેવ થઈ ગયું છે.';
             }
         }
@@ -63,6 +96,87 @@ $stmtList = $pdo->prepare("SELECT * FROM student_measurements WHERE student_id =
 $stmtList->execute([$studentId]);
 $list = $stmtList->fetchAll(PDO::FETCH_ASSOC);
 ?>
+
+<style>
+.ds-meas-card {
+    background: var(--card-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 18px;
+    padding: 16px;
+    box-shadow: var(--shadow-card);
+    margin-bottom: 12px;
+}
+.ds-meas-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--border-color);
+}
+.ds-meas-person {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--primary-light);
+    color: var(--primary);
+    margin-bottom: 4px;
+}
+.ds-meas-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+.ds-meas-pill {
+    background: var(--bg-color);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 8px 6px;
+    text-align: center;
+}
+.ds-meas-pill-lbl {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.ds-meas-pill-val {
+    font-size: 0.92rem;
+    font-weight: 800;
+    color: var(--text-dark);
+    margin-top: 2px;
+}
+.ds-inch-wrap {
+    position: relative;
+}
+.ds-inch-wrap input {
+    padding-right: 36px;
+}
+.ds-inch-unit {
+    position: absolute;
+    right: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    pointer-events: none;
+}
+.ds-extra-row {
+    display: grid;
+    grid-template-columns: 1fr 110px 34px;
+    gap: 6px;
+    align-items: center;
+    margin-bottom: 8px;
+}
+</style>
 
 <div class="ds-stagger">
     <div class="ds-notices-head">
@@ -83,108 +197,109 @@ $list = $stmtList->fetchAll(PDO::FETCH_ASSOC);
         <div class="ds-notice-empty">
             <i class="bi bi-rulers fs-2 d-block mb-2 text-muted"></i>
             <div class="fw-bold text-dark mb-1">હજુ કોઈ માપ સેવ કરેલ નથી</div>
-            <div class="small text-muted mb-3">તમારા બ્લાઉઝ, કુરતી કે ચણિયા ચોળીના માપ અહીં સેવ કરી રાખો, જેથી ગમે ત્યારે જોઈ અને બદલી શકો.</div>
+            <div class="small text-muted mb-3">તમારા કે ગ્રાહકના બ્લાઉઝ, કુરતી કે ચણિયા ચોળીના માપ ઇંચમાં અહીં સેવ કરો.</div>
             <button type="button" class="btn btn-primary rounded-pill px-4 fw-bold" onclick="openMeasModal(null);">
                 <i class="bi bi-plus-circle me-1"></i> પહેલું માપ ઉમેરો
             </button>
         </div>
     <?php else: ?>
-        <div class="ds-feed-group">
-            <?php foreach ($list as $row):
-                $mData = json_decode($row['measurements_json'], true) ?: [];
-                $catLbl = explode(' (', $categories[$row['category']] ?? $row['category'])[0];
-                $payload = [
-                    'id' => (int)$row['id'],
-                    'title' => $row['title'],
-                    'category' => $row['category'],
-                    'notes' => $row['notes'] ?? '',
-                    'values' => $mData,
-                ];
-            ?>
-                <div class="card-app mb-2" style="padding: 15px;">
-                    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
-                        <div>
-                            <span class="badge bg-primary-subtle text-primary mb-1"><?= htmlspecialchars($catLbl) ?></span>
-                            <div class="fw-bold text-dark" style="font-size: 0.96rem;"><?= htmlspecialchars($row['title']) ?></div>
-                        </div>
-                        <div class="d-flex gap-1">
-                            <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-1"
-                                    onclick='openMeasModal(<?= json_encode($payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>)'>
-                                <i class="bi bi-pencil-square"></i> Edit
+        <?php foreach ($list as $row):
+            $mData = json_decode($row['measurements_json'], true) ?: [];
+            $eData = !empty($row['extra_fields_json']) ? (json_decode($row['extra_fields_json'], true) ?: []) : [];
+            $allMerged = $mData + $eData;
+            $payload = [
+                'id' => (int)$row['id'],
+                'person_name' => $row['person_name'] ?? '',
+                'title' => $row['title'],
+                'category' => $row['category'],
+                'notes' => $row['notes'] ?? '',
+                'values' => $mData,
+                'extras' => $eData,
+            ];
+        ?>
+            <div class="ds-meas-card">
+                <div class="ds-meas-head">
+                    <div style="min-width:0;">
+                        <?php if (!empty($row['person_name'])): ?>
+                            <div class="ds-meas-person"><i class="bi bi-person-fill"></i> <?= htmlspecialchars($row['person_name']) ?></div>
+                        <?php endif; ?>
+                        <div class="fw-bold text-dark text-truncate" style="font-size: 0.96rem;"><?= htmlspecialchars($row['title']) ?></div>
+                    </div>
+                    <div class="d-flex gap-1 flex-shrink-0">
+                        <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-1"
+                                onclick='openMeasModal(<?= json_encode($payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>)'>
+                            <i class="bi bi-pencil-square"></i> Edit
+                        </button>
+                        <form method="POST" class="d-inline" onsubmit="return confirm('આ માપ ડિલીટ કરવું છે?');">
+                            <input type="hidden" name="action" value="delete_measurement">
+                            <input type="hidden" name="measurement_id" value="<?= (int)$row['id'] ?>">
+                            <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-2 py-1" aria-label="Delete">
+                                <i class="bi bi-trash"></i>
                             </button>
-                            <form method="POST" class="d-inline" onsubmit="return confirm('આ માપ ડિલીટ કરવું છે?');">
-                                <input type="hidden" name="action" value="delete_measurement">
-                                <input type="hidden" name="measurement_id" value="<?= (int)$row['id'] ?>">
-                                <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-2 py-1" aria-label="Delete">
-                                    <i class="bi bi-trash"></i>
-                                </button>
-                            </form>
-                        </div>
+                        </form>
                     </div>
-
-                    <div class="row g-2">
-                        <?php foreach ($fields as $fk => $flbl):
-                            if (!isset($mData[$fk]) || $mData[$fk] === '') continue;
-                            $shortLbl = explode(' (', $flbl)[0];
-                        ?>
-                            <div class="col-4">
-                                <div class="ds-bento-cell py-2 px-1">
-                                    <div class="ds-bento-cell-label"><?= htmlspecialchars($shortLbl) ?></div>
-                                    <div class="ds-bento-cell-val" style="font-size:0.86rem;"><?= htmlspecialchars($mData[$fk]) ?>"</div>
-                                </div>
-                            </div>
-                        <?php endforeach; ?>
-                    </div>
-
-                    <?php if (!empty($row['notes'])): ?>
-                        <div class="small text-muted mt-2 pt-2 border-top">
-                            <i class="bi bi-sticky me-1"></i><?= htmlspecialchars($row['notes']) ?>
-                        </div>
-                    <?php endif; ?>
                 </div>
-            <?php endforeach; ?>
-        </div>
+
+                <div class="ds-meas-grid">
+                    <?php foreach ($allMerged as $fk => $fv): ?>
+                        <div class="ds-meas-pill">
+                            <div class="ds-meas-pill-lbl" title="<?= htmlspecialchars($fk) ?>"><?= htmlspecialchars($fk) ?></div>
+                            <div class="ds-meas-pill-val"><?= htmlspecialchars($fv) ?>"</div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+
+                <?php if (!empty($row['notes'])): ?>
+                    <div class="small text-muted mt-2 pt-2 border-top">
+                        <i class="bi bi-sticky me-1"></i><?= htmlspecialchars($row['notes']) ?>
+                    </div>
+                <?php endif; ?>
+            </div>
+        <?php endforeach; ?>
     <?php endif; ?>
 </div>
 
 <!-- Add / Edit Measurement Modal -->
 <div class="modal fade" id="dsMeasModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-scrollable" style="max-width: 460px; margin: 12px auto;">
+    <div class="modal-dialog modal-dialog-scrollable" style="max-width: 470px; margin: 12px auto;">
         <div class="modal-content border-0 shadow-lg ds-search-modal" style="border-radius: 20px;">
             <div class="modal-header border-0 pb-1">
                 <h6 class="modal-title fw-bold" id="dsMeasModalTitle">નવું માપ ઉમેરો</h6>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
-            <form method="POST" class="modal-body pt-2">
+            <form method="POST" class="modal-body pt-2" onsubmit="return validateMeasForm(this);">
                 <input type="hidden" name="action" value="save_measurement">
                 <input type="hidden" name="measurement_id" id="dsMeasId" value="0">
 
                 <div class="mb-2">
-                    <label class="form-label small fw-bold">માપનું નામ *</label>
-                    <input type="text" name="title" id="dsMeasTitle" class="form-control-app" placeholder="દા.ત. મારો પ્રિન્સેસ કટ બ્લાઉઝ" required>
+                    <label class="form-label small fw-bold">કોનું માપ છે? (નામ) *</label>
+                    <input type="text" name="person_name" id="dsMeasPerson" class="form-control-app" placeholder="દા.ત. મારું પોતાનું / મમ્મી / રિયાબેન" required>
                 </div>
 
                 <div class="mb-3">
-                    <label class="form-label small fw-bold">પ્રકાર</label>
-                    <select name="category" id="dsMeasCat" class="form-control-app">
-                        <?php foreach ($categories as $ck => $clbl): ?>
-                            <option value="<?= htmlspecialchars($ck) ?>"><?= htmlspecialchars($clbl) ?></option>
+                    <label class="form-label small fw-bold">કપડાંનો પ્રકાર પસંદ કરો *</label>
+                    <select name="category" id="dsMeasCat" class="form-control-app" onchange="renderTemplateFields(this.value, {})">
+                        <?php foreach ($templates as $tpl): ?>
+                            <option value="<?= htmlspecialchars($tpl['slug']) ?>"><?= htmlspecialchars($tpl['name']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
 
-                <div class="row g-2 mb-3">
-                    <?php foreach ($fields as $fk => $flbl): ?>
-                        <div class="col-6">
-                            <label class="form-label mb-1" style="font-size:0.76rem;"><?= htmlspecialchars($flbl) ?></label>
-                            <input type="text" name="m_<?= htmlspecialchars($fk) ?>" id="dsMeas_<?= htmlspecialchars($fk) ?>" class="form-control-app py-2" placeholder="ઇંચમાં">
-                        </div>
-                    <?php endforeach; ?>
+                <div class="row g-2 mb-3" id="dsTemplateFieldsBox"></div>
+
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <span class="small fw-bold text-muted">વધારાનું માપ (Extra)</span>
+                        <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-1 fw-bold" style="font-size:0.75rem;" onclick="addExtraMeasRow('', '')">
+                            <i class="bi bi-plus-lg me-1"></i> માપ ઉમેરો
+                        </button>
+                    </div>
+                    <div id="dsExtraFieldsBox"></div>
                 </div>
 
                 <div class="mb-3">
                     <label class="form-label small fw-bold">ખાસ નોંધ (વૈકલ્પિક)</label>
-                    <input type="text" name="notes" id="dsMeasNotes" class="form-control-app" placeholder="દા.ત. ગાળો ડીપ રાખવો / લૂઝ ફિટિંગ">
+                    <input type="text" name="notes" id="dsMeasNotes" class="form-control-app" placeholder="દા.ત. ગળું ડીપ રાખવું / લૂઝ ફિટિંગ">
                 </div>
 
                 <button type="submit" class="btn-app btn-primary">
@@ -196,35 +311,100 @@ $list = $stmtList->fetchAll(PDO::FETCH_ASSOC);
 </div>
 
 <script>
+var DS_MEAS_TEMPLATES = <?= json_encode(array_column($templates, null, 'slug'), JSON_UNESCAPED_UNICODE) ?>;
+
+function escAttr(s) {
+    return String(s || '').replace(/[&<>"']/g, function(m) {
+        return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m];
+    });
+}
+
+function renderTemplateFields(slug, existingVals) {
+    var box = document.getElementById('dsTemplateFieldsBox');
+    if (!box) return;
+    var tpl = DS_MEAS_TEMPLATES[slug];
+    var fields = (tpl && Array.isArray(tpl.fields)) ? tpl.fields : [];
+    var vals = existingVals || {};
+
+    box.innerHTML = fields.map(function(lbl) {
+        var val = vals[lbl] || '';
+        return '<div class="col-6">' +
+            '<label class="form-label mb-1" style="font-size:0.76rem;font-weight:600;">' + escAttr(lbl) + '</label>' +
+            '<input type="hidden" name="field_label[]" value="' + escAttr(lbl) + '">' +
+            '<div class="ds-inch-wrap">' +
+                '<input type="number" step="0.25" min="0.5" max="150" inputmode="decimal" name="field_val[]" class="form-control-app py-2" placeholder="0.0" value="' + escAttr(val) + '">' +
+                '<span class="ds-inch-unit">ઇંચ</span>' +
+            '</div>' +
+        '</div>';
+    }).join('');
+}
+
+function addExtraMeasRow(lbl, val) {
+    var box = document.getElementById('dsExtraFieldsBox');
+    if (!box) return;
+    var row = document.createElement('div');
+    row.className = 'ds-extra-row';
+    row.innerHTML =
+        '<input type="text" name="extra_label[]" class="form-control-app py-2" placeholder="માપનું નામ (દા.ત. કફ)" value="' + escAttr(lbl) + '">' +
+        '<div class="ds-inch-wrap">' +
+            '<input type="number" step="0.25" min="0.5" max="150" inputmode="decimal" name="extra_val[]" class="form-control-app py-2" placeholder="ઇંચ" value="' + escAttr(val) + '">' +
+            '<span class="ds-inch-unit">ઇંચ</span>' +
+        '</div>' +
+        '<button type="button" class="btn btn-sm btn-outline-danger rounded-3 px-0" style="height:38px;" onclick="this.parentElement.remove();" aria-label="Remove">&times;</button>';
+    box.appendChild(row);
+}
+
+function validateMeasForm(form) {
+    var nums = form.querySelectorAll('input[type="number"]');
+    var hasAny = false;
+    for (var i = 0; i < nums.length; i++) {
+        var v = String(nums[i].value || '').trim();
+        if (v !== '') {
+            hasAny = true;
+            var n = parseFloat(v);
+            if (isNaN(n) || n <= 0 || n > 150) {
+                alert('મહેરબાની કરીને સાચું ઇંચ માપ (0.5 થી 150 વચ્ચે) દાખલ કરો.');
+                nums[i].focus();
+                return false;
+            }
+        }
+    }
+    if (!hasAny) {
+        alert('ઓછામાં ઓછું એક માપ ઇંચમાં દાખલ કરો.');
+        return false;
+    }
+    return true;
+}
+
 function openMeasModal(data) {
     var modalEl = document.getElementById('dsMeasModal');
     var titleEl = document.getElementById('dsMeasModalTitle');
     var idEl = document.getElementById('dsMeasId');
-    var nameEl = document.getElementById('dsMeasTitle');
+    var personEl = document.getElementById('dsMeasPerson');
     var catEl = document.getElementById('dsMeasCat');
     var notesEl = document.getElementById('dsMeasNotes');
-    var keys = <?= json_encode(array_keys($fields)) ?>;
+    var extraBox = document.getElementById('dsExtraFieldsBox');
+    if (extraBox) extraBox.innerHTML = '';
 
     if (data) {
         if (titleEl) titleEl.textContent = 'માપ સુધારો (Edit)';
         if (idEl) idEl.value = data.id || 0;
-        if (nameEl) nameEl.value = data.title || '';
-        if (catEl) catEl.value = data.category || 'blouse';
+        if (personEl) personEl.value = data.person_name || '';
+        if (catEl) catEl.value = data.category || (catEl.options[0] ? catEl.options[0].value : '');
         if (notesEl) notesEl.value = data.notes || '';
-        keys.forEach(function(k) {
-            var el = document.getElementById('dsMeas_' + k);
-            if (el) el.value = (data.values && data.values[k]) ? data.values[k] : '';
-        });
+        renderTemplateFields(catEl ? catEl.value : '', data.values || {});
+        if (data.extras) {
+            Object.keys(data.extras).forEach(function(k) {
+                addExtraMeasRow(k, data.extras[k]);
+            });
+        }
     } else {
         if (titleEl) titleEl.textContent = 'નવું માપ ઉમેરો';
         if (idEl) idEl.value = '0';
-        if (nameEl) nameEl.value = '';
-        if (catEl) catEl.value = 'blouse';
+        if (personEl) personEl.value = '';
+        if (catEl && catEl.options[0]) catEl.selectedIndex = 0;
         if (notesEl) notesEl.value = '';
-        keys.forEach(function(k) {
-            var el = document.getElementById('dsMeas_' + k);
-            if (el) el.value = '';
-        });
+        renderTemplateFields(catEl ? catEl.value : '', {});
     }
 
     if (modalEl && window.bootstrap && window.bootstrap.Modal) {

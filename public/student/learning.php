@@ -145,18 +145,17 @@ $wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $
     white-space: nowrap;
 }
 .ds-privacy-shield {
-    position: absolute;
+    position: fixed;
     inset: 0;
-    z-index: 10;
-    background: rgba(15, 23, 42, 0.96);
-    backdrop-filter: blur(14px);
+    z-index: 999999;
+    background: #000000;
     color: #ffffff;
     display: none;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     text-align: center;
-    padding: 20px;
+    padding: 24px;
     cursor: pointer;
 }
 .ds-privacy-shield.is-active {
@@ -264,16 +263,17 @@ $wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $
                             <div class="ds-wm-item"><?= htmlspecialchars($wmText) ?></div>
                         <?php endfor; ?>
                     </div>
-                    <div class="ds-privacy-shield" id="dsPrivacyShield" onclick="this.classList.remove('is-active');">
-                        <i class="bi bi-shield-lock-fill fs-1 mb-2 text-warning"></i>
-                        <div class="fw-bold">સુરક્ષિત સામગ્રી છુપાવવામાં આવી છે</div>
-                        <div class="small opacity-75 mt-1">ફરી જોવા માટે અહીં ટૅપ કરો</div>
-                    </div>
                     <div id="dsProtectedContent" class="p-1 text-center text-white small"></div>
                 </div>
             </div>
         </div>
     </div>
+</div>
+
+<div class="ds-privacy-shield" id="dsPrivacyShield" onclick="this.classList.remove('is-active');">
+    <i class="bi bi-shield-lock-fill fs-1 mb-2 text-warning"></i>
+    <div class="fw-bold">સુરક્ષિત સામગ્રી છુપાવવામાં આવી છે</div>
+    <div class="small opacity-75 mt-1">ફરી જોવા માટે અહીં ટૅપ કરો</div>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -387,6 +387,16 @@ function openProtectedMaterial(id, type, title) {
         if (document.hidden) shieldOn();
     });
     window.addEventListener('blur', shieldOn);
+    document.addEventListener('touchstart', function(e) {
+        if (e.touches && e.touches.length >= 3) {
+            shieldOn();
+        }
+    }, { passive: true });
+    document.addEventListener('touchmove', function(e) {
+        if (e.touches && e.touches.length >= 3) {
+            shieldOn();
+        }
+    }, { passive: true });
     document.addEventListener('keydown', function(e) {
         var modal = document.getElementById('dsProtectedModal');
         if (!modal || !modal.classList.contains('show')) return;
