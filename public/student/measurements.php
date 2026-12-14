@@ -171,18 +171,74 @@ $list = $stmtList->fetchAll(PDO::FETCH_ASSOC);
 }
 .ds-extra-row {
     display: grid;
-    grid-template-columns: 1fr 110px 34px;
+    grid-template-columns: 1fr 110px 38px;
     gap: 6px;
     align-items: center;
     margin-bottom: 8px;
 }
+.ds-meas-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.ds-mbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 10px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    border: 1px solid transparent;
+    cursor: pointer;
+    text-decoration: none;
+    line-height: 1;
+    transition: transform 0.1s ease, background-color 0.14s ease;
+}
+.ds-mbtn:active {
+    transform: scale(0.96);
+}
+.ds-mbtn-primary {
+    background: var(--primary);
+    color: #ffffff;
+}
+.ds-mbtn-edit {
+    background: var(--primary-light);
+    color: var(--primary);
+    border-color: rgba(37, 99, 235, 0.25);
+}
+.ds-mbtn-del {
+    width: 34px;
+    padding: 0;
+    background: #fef2f2;
+    color: #dc2626;
+    border-color: #fecaca;
+}
+.ds-mbtn-add {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 0.74rem;
+    border-radius: 999px;
+    background: var(--primary-light);
+    color: var(--primary);
+    border-color: rgba(37, 99, 235, 0.25);
+}
+html[data-theme="dark"] .ds-mbtn-del {
+    background: rgba(220, 38, 38, 0.15);
+    color: #f87171;
+    border-color: rgba(220, 38, 38, 0.35);
+}
 </style>
 
 <div class="ds-stagger">
-    <div class="ds-notices-head">
+    <div class="ds-notices-head" style="align-items: center;">
         <h1 class="ds-notices-title">મારી માપ બુક</h1>
-        <button type="button" class="btn btn-sm btn-primary rounded-pill px-3 fw-bold" onclick="openMeasModal(null);">
-            <i class="bi bi-plus-lg me-1"></i> નવું માપ
+        <button type="button" class="ds-mbtn ds-mbtn-primary" onclick="openMeasModal(null);">
+            <i class="bi bi-plus-lg"></i>
+            <span>નવું માપ</span>
         </button>
     </div>
 
@@ -225,15 +281,17 @@ $list = $stmtList->fetchAll(PDO::FETCH_ASSOC);
                         <?php endif; ?>
                         <div class="fw-bold text-dark text-truncate" style="font-size: 0.96rem;"><?= htmlspecialchars($row['title']) ?></div>
                     </div>
-                    <div class="d-flex gap-1 flex-shrink-0">
-                        <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-1"
-                                onclick='openMeasModal(<?= json_encode($payload, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_UNICODE) ?>)'>
-                            <i class="bi bi-pencil-square"></i> Edit
+                    <div class="ds-meas-actions">
+                        <button type="button" class="ds-mbtn ds-mbtn-edit"
+                                data-meas="<?= htmlspecialchars(json_encode($payload, JSON_UNESCAPED_UNICODE), ENT_QUOTES) ?>"
+                                onclick="openMeasModalFromBtn(this)">
+                            <i class="bi bi-pencil-square"></i>
+                            <span>Edit</span>
                         </button>
-                        <form method="POST" class="d-inline" onsubmit="return confirm('આ માપ ડિલીટ કરવું છે?');">
+                        <form method="POST" style="margin:0; display:inline-flex;" onsubmit="return confirm('આ માપ ડિલીટ કરવું છે?');">
                             <input type="hidden" name="action" value="delete_measurement">
                             <input type="hidden" name="measurement_id" value="<?= (int)$row['id'] ?>">
-                            <button type="submit" class="btn btn-sm btn-outline-danger rounded-pill px-2 py-1" aria-label="Delete">
+                            <button type="submit" class="ds-mbtn ds-mbtn-del" aria-label="Delete" title="Delete">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </form>
@@ -290,8 +348,9 @@ $list = $stmtList->fetchAll(PDO::FETCH_ASSOC);
                 <div class="mb-3">
                     <div class="d-flex justify-content-between align-items-center mb-2">
                         <span class="small fw-bold text-muted">વધારાનું માપ (Extra)</span>
-                        <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-2 py-1 fw-bold" style="font-size:0.75rem;" onclick="addExtraMeasRow('', '')">
-                            <i class="bi bi-plus-lg me-1"></i> માપ ઉમેરો
+                        <button type="button" class="ds-mbtn ds-mbtn-add" onclick="addExtraMeasRow('', '')">
+                            <i class="bi bi-plus-lg"></i>
+                            <span>માપ ઉમેરો</span>
                         </button>
                     </div>
                     <div id="dsExtraFieldsBox"></div>
@@ -325,9 +384,11 @@ function renderTemplateFields(slug, existingVals) {
     var tpl = DS_MEAS_TEMPLATES[slug];
     var fields = (tpl && Array.isArray(tpl.fields)) ? tpl.fields : [];
     var vals = existingVals || {};
+    var matchedKeys = {};
 
     box.innerHTML = fields.map(function(lbl) {
-        var val = vals[lbl] || '';
+        matchedKeys[lbl] = true;
+        var val = (vals[lbl] !== undefined && vals[lbl] !== null) ? vals[lbl] : '';
         return '<div class="col-6">' +
             '<label class="form-label mb-1" style="font-size:0.76rem;font-weight:600;">' + escAttr(lbl) + '</label>' +
             '<input type="hidden" name="field_label[]" value="' + escAttr(lbl) + '">' +
@@ -337,6 +398,13 @@ function renderTemplateFields(slug, existingVals) {
             '</div>' +
         '</div>';
     }).join('');
+
+    // Any saved measurements whose labels aren't in the template go into Extra so nothing is lost on Edit
+    Object.keys(vals).forEach(function(k) {
+        if (!matchedKeys[k] && vals[k] !== '') {
+            addExtraMeasRow(k, vals[k]);
+        }
+    });
 }
 
 function addExtraMeasRow(lbl, val) {
@@ -350,8 +418,22 @@ function addExtraMeasRow(lbl, val) {
             '<input type="number" step="0.25" min="0.5" max="150" inputmode="decimal" name="extra_val[]" class="form-control-app py-2" placeholder="ઇંચ" value="' + escAttr(val) + '">' +
             '<span class="ds-inch-unit">ઇંચ</span>' +
         '</div>' +
-        '<button type="button" class="btn btn-sm btn-outline-danger rounded-3 px-0" style="height:38px;" onclick="this.parentElement.remove();" aria-label="Remove">&times;</button>';
+        '<button type="button" class="ds-mbtn ds-mbtn-del" style="width:38px;height:38px;" onclick="this.parentElement.remove();" aria-label="Remove">&times;</button>';
     box.appendChild(row);
+}
+
+function openMeasModalFromBtn(btn) {
+    if (!btn) return;
+    var raw = btn.getAttribute('data-meas');
+    if (!raw) {
+        openMeasModal(null);
+        return;
+    }
+    try {
+        openMeasModal(JSON.parse(raw));
+    } catch (e) {
+        openMeasModal(null);
+    }
 }
 
 function validateMeasForm(form) {
@@ -390,9 +472,12 @@ function openMeasModal(data) {
         if (titleEl) titleEl.textContent = 'માપ સુધારો (Edit)';
         if (idEl) idEl.value = data.id || 0;
         if (personEl) personEl.value = data.person_name || '';
-        if (catEl) catEl.value = data.category || (catEl.options[0] ? catEl.options[0].value : '');
+        var targetSlug = (data.category && DS_MEAS_TEMPLATES[data.category])
+            ? data.category
+            : (catEl && catEl.options[0] ? catEl.options[0].value : '');
+        if (catEl) catEl.value = targetSlug;
         if (notesEl) notesEl.value = data.notes || '';
-        renderTemplateFields(catEl ? catEl.value : '', data.values || {});
+        renderTemplateFields(targetSlug, data.values || {});
         if (data.extras) {
             Object.keys(data.extras).forEach(function(k) {
                 addExtraMeasRow(k, data.extras[k]);

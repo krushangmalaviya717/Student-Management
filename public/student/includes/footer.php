@@ -230,12 +230,14 @@ window.dsInitFaceAvatars();
         }
     });
 
-    // Prevent iOS Safari pinch-zoom and double-tap zoom
+    // Prevent iOS Safari pinch-zoom and double-tap zoom (except inside protected document viewer)
     document.addEventListener('gesturestart', function(e) {
+        if (e.target && e.target.closest && e.target.closest('#dsProtectedModal')) return;
         e.preventDefault();
     }, { passive: false });
     var lastTouchEnd = 0;
     document.addEventListener('touchend', function(e) {
+        if (e.target && e.target.closest && e.target.closest('#dsProtectedModal')) return;
         var now = Date.now();
         if (now - lastTouchEnd <= 300) {
             e.preventDefault();

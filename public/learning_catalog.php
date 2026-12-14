@@ -230,6 +230,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pdo->prepare("DELETE FROM measurement_templates WHERE id = ?")->execute([$tplId]);
             flash('success', 'Template deleted.');
             $activeTab = 'measurements';
+        } elseif ($action === 'add_category') {
+            $catName = trim((string)($_POST['new_cat_name'] ?? ''));
+            $returnTab = $_POST['return_tab'] ?? 'designs';
+            if (!in_array($returnTab, ['designs', 'materials'], true)) $returnTab = 'designs';
+            if ($catName === '') {
+                throw new RuntimeException('Category name is required.');
+            }
+            $slug = strtolower(preg_replace('/[^a-z0-9]+/i', '_', $catName));
+            $slug = trim($slug, '_') ?: ('cat_' . time());
+            $chk = $pdo->prepare("SELECT COUNT(*) FROM learning_categories WHERE slug = ?");
+            $chk->execute([$slug]);
+            if ((int)$chk->fetchColumn() > 0) $slug .= '_' . rand(10, 99);
+            $pdo->prepare("INSERT INTO learning_categories (slug, name, sort_order) VALUES (?, ?, 50)")
+                ->execute([$slug, $catName]);
+            flash('success', 'Category "' . $catName . '" added!');
+            $activeTab = $returnTab;
         }
     } catch (Throwable $e) {
         flash('danger', $e->getMessage());
@@ -296,14 +312,21 @@ require_once __DIR__ . '/../includes/layout_header.php';
     max-width: 220px;
 }
 .lc-design-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 16px;
+    column-count: 3;
+    column-gap: 16px;
+}
+@media (max-width: 1150px) {
+    .lc-design-grid { column-count: 2; }
+}
+@media (max-width: 600px) {
+    .lc-design-grid { column-count: 1; }
 }
 .lc-design-card {
+    break-inside: avoid;
+    margin-bottom: 16px;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 14px;
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -315,15 +338,13 @@ require_once __DIR__ . '/../includes/layout_header.php';
 }
 .lc-design-thumb {
     position: relative;
-    height: 170px;
     background: var(--surface-subtle);
     overflow: hidden;
     cursor: pointer;
 }
 .lc-design-thumb img {
     width: 100%;
-    height: 100%;
-    object-fit: cover;
+    height: auto;
     display: block;
 }
 .lc-design-thumb .lc-state-pill {
@@ -477,7 +498,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
             </div>
 
             <div class="form-group">
-                <label>Category *</label>
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <label>Category *</label>
+                    <button type="button" class="btn-link" style="font-size:12px;" onclick="toggleQuickCatBox('design')">+ Add Category</button>
+                </div>
                 <select name="category" id="designCatInput" required>
                     <?php foreach ($categories as $k => $lbl): ?>
                         <option value="<?= e($k) ?>"><?= e($lbl) ?></option>
@@ -517,6 +541,17 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="form-actions" style="margin-top: 14px;">
                 <button type="submit" class="btn btn-block" id="designSubmitBtn">Upload Design</button>
+            </div>
+        </form>
+
+        <form method="POST" id="quickCatForm_design" style="display:none; margin-top:12px; padding-top:12px; border-top:1px dashed var(--border);">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="add_category">
+            <input type="hidden" name="return_tab" value="designs">
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">New Category Name</label>
+            <div style="display:flex; gap:6px;">
+                <input type="text" name="new_cat_name" placeholder="e.g. કોલર (Collar)" required style="flex:1; padding:6px 10px;">
+                <button type="submit" class="btn btn-sm btn-success">Add</button>
             </div>
         </form>
     </div>
@@ -640,7 +675,10 @@ require_once __DIR__ . '/../includes/layout_header.php';
             <input type="hidden" name="material_id" id="matIdInput" value="0">
 
             <div class="form-group">
-                <label>Category *</label>
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <label>Category *</label>
+                    <button type="button" class="btn-link" style="font-size:12px;" onclick="toggleQuickCatBox('mat')">+ Add Category</button>
+                </div>
                 <select name="category" id="matCatInput" required>
                     <?php foreach ($categories as $k => $lbl): ?>
                         <option value="<?= e($k) ?>"><?= e($lbl) ?></option>
@@ -675,6 +713,17 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="form-actions" style="margin-top: 14px;">
                 <button type="submit" class="btn btn-block" id="matSubmitBtn">Upload Protected Material</button>
+            </div>
+        </form>
+
+        <form method="POST" id="quickCatForm_mat" style="display:none; margin-top:12px; padding-top:12px; border-top:1px dashed var(--border);">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="add_category">
+            <input type="hidden" name="return_tab" value="materials">
+            <label style="font-size:12px; font-weight:700; display:block; margin-bottom:4px;">New Category Name</label>
+            <div style="display:flex; gap:6px;">
+                <input type="text" name="new_cat_name" placeholder="e.g. કોલર (Collar)" required style="flex:1; padding:6px 10px;">
+                <button type="submit" class="btn btn-sm btn-success">Add</button>
             </div>
         </form>
     </div>
@@ -832,10 +881,24 @@ require_once __DIR__ . '/../includes/layout_header.php';
 
             <div class="form-group">
                 <label>Quick-Add Common Fields</label>
-                <div class="lc-chip-row">
-                    <?php foreach (['લંબાઈ', 'છાતી', 'કમર', 'સીટ / હિપ', 'શોલ્ડર', 'બાય લંબાઈ', 'બાય ગોળાઈ', 'આર્મહોલ', 'આગળનું ગળું', 'પાછળનું ગળું', 'ટક્સ પોઇન્ટ', 'ઘેર'] as $qf): ?>
+                <?php
+                $quickFields = ['લંબાઈ', 'છાતી', 'કમર', 'સીટ / હિપ', 'શોલ્ડર', 'બાય લંબાઈ', 'બાય ગોળાઈ', 'આર્મહોલ', 'આગળનું ગળું', 'પાછળનું ગળું', 'ટક્સ પોઇન્ટ', 'ઘેર'];
+                foreach ($measTemplates as $mtRow) {
+                    foreach ((json_decode($mtRow['fields_json'], true) ?: []) as $usedField) {
+                        if (!in_array($usedField, $quickFields, true)) {
+                            $quickFields[] = $usedField;
+                        }
+                    }
+                }
+                ?>
+                <div class="lc-chip-row" id="tplQuickChips">
+                    <?php foreach ($quickFields as $qf): ?>
                         <button type="button" class="lc-chip" onclick="appendTplField('<?= e($qf) ?>')">+ <?= e($qf) ?></button>
                     <?php endforeach; ?>
+                </div>
+                <div style="display:flex; gap:6px; margin-top:6px;">
+                    <input type="text" id="customChipInput" placeholder="નવું માપ ઉમેરો (દા.ત. કટોરી / કોલર)" style="flex:1; padding:6px 10px;">
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="addCustomTplChip()">+ Add Chip</button>
                 </div>
             </div>
 
@@ -1061,6 +1124,25 @@ function appendTplField(f) {
     }
 }
 
+function addCustomTplChip() {
+    var inp = document.getElementById('customChipInput');
+    var row = document.getElementById('tplQuickChips');
+    if (!inp) return;
+    var val = inp.value.trim();
+    if (!val) return;
+    appendTplField(val);
+    if (row) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'lc-chip';
+        btn.textContent = '+ ' + val;
+        btn.onclick = function() { appendTplField(val); };
+        row.appendChild(btn);
+    }
+    inp.value = '';
+    inp.focus();
+}
+
 function openLightbox(src, title) {
     document.getElementById('lcLightboxImg').src = src;
     document.getElementById('lcLightboxTitle').textContent = title || 'Preview';
@@ -1069,6 +1151,12 @@ function openLightbox(src, title) {
 
 function closeLightbox() {
     document.getElementById('lcLightbox').classList.remove('is-open');
+}
+
+function toggleQuickCatBox(key) {
+    var f = document.getElementById('quickCatForm_' + key);
+    if (!f) return;
+    f.style.display = f.style.display === 'none' ? 'block' : 'none';
 }
 </script>
 

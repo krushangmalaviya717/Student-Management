@@ -43,8 +43,6 @@ $selStmt = $pdo->prepare("SELECT design_id FROM student_selected_designs WHERE s
 $selStmt->execute([$studentId]);
 $selectedIds = array_map('intval', $selStmt->fetchAll(PDO::FETCH_COLUMN));
 $selectedMap = array_flip($selectedIds);
-
-$wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $s['student_mobile']) . ' • © Devangi Classes');
 ?>
 
 <style>
@@ -52,11 +50,12 @@ $wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $
     body { display: none !important; }
 }
 .ds-design-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    column-count: 2;
+    column-gap: 10px;
 }
 .ds-design-card {
+    break-inside: avoid;
+    margin-bottom: 10px;
     background: var(--card-bg);
     border: 1.5px solid var(--border-color);
     border-radius: 16px;
@@ -71,8 +70,8 @@ $wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $
 }
 .ds-design-img {
     width: 100%;
-    height: 132px;
-    object-fit: cover;
+    height: auto;
+    display: block;
     background: #e2e8f0;
 }
 .ds-design-body {
@@ -103,46 +102,100 @@ $wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $
     border-color: var(--primary);
     color: #ffffff;
 }
-.ds-protected-stage {
-    position: relative;
-    background: #0f172a;
-    border-radius: 14px;
-    overflow: hidden;
-    min-height: 360px;
-    max-height: 74vh;
-    overflow-y: auto;
+.ds-viewer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 10500;
+    background: rgba(6, 10, 20, 0.96);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    display: none;
+    flex-direction: column;
+    opacity: 0;
+    transition: opacity 0.2s ease;
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
 }
-.ds-protected-stage img,
-.ds-protected-stage canvas {
-    width: 100%;
+.ds-viewer-backdrop.show {
+    display: flex;
+    opacity: 1;
+}
+.ds-viewer-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.9) 0%, rgba(15, 23, 42, 0) 100%);
+    color: #f8fafc;
+    flex-shrink: 0;
+}
+.ds-viewer-title {
+    font-size: 0.94rem;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+}
+.ds-viewer-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+.ds-vtool-btn {
+    height: 34px;
+    min-width: 34px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+    font-size: 0.82rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.ds-vtool-btn:active {
+    transform: scale(0.95);
+    background: rgba(255, 255, 255, 0.22);
+}
+.ds-viewer-viewport {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+    touch-action: pan-x pan-y;
+}
+.ds-viewer-content {
+    transform-origin: center top;
+    transition: transform 0.14s ease-out;
+    max-width: 100%;
+    text-align: center;
+}
+.ds-viewer-content img,
+.ds-viewer-content canvas {
+    max-width: 100%;
     height: auto;
-    display: block;
+    border-radius: 10px;
+    box-shadow: 0 18px 45px rgba(0, 0, 0, 0.55);
     pointer-events: none;
     -webkit-user-drag: none;
+    display: block;
+    margin: 0 auto 10px;
 }
-.ds-wm-overlay {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 5;
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 36px 16px;
-    padding: 24px 10px;
-    align-content: space-around;
-    overflow: hidden;
-}
-.ds-wm-item {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: rgba(255, 255, 255, 0.24);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-    transform: rotate(-24deg);
+.ds-viewer-hint {
     text-align: center;
-    white-space: nowrap;
+    font-size: 0.72rem;
+    color: rgba(255, 255, 255, 0.55);
+    padding: 6px 12px 12px;
+    flex-shrink: 0;
 }
 .ds-privacy-shield {
     position: fixed;
@@ -248,26 +301,21 @@ $wmText = trim(($s['name'] ?? 'Student') . ' • ' . ($s['registration_no'] ?: $
     </div>
 </div>
 
-<!-- Protected Viewer Modal -->
-<div class="modal fade" id="dsProtectedModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-lg" style="margin: 10px auto;">
-        <div class="modal-content border-0 shadow-lg ds-search-modal" style="border-radius: 20px; overflow: hidden;">
-            <div class="modal-header border-0 py-2 px-3">
-                <h6 class="modal-title fw-bold text-truncate" id="dsMatTitle">સુરક્ષિત સામગ્રી</h6>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <div class="modal-body p-2">
-                <div class="ds-protected-stage" id="dsProtectedStage" oncontextmenu="return false;" ondragstart="return false;">
-                    <div class="ds-wm-overlay" aria-hidden="true">
-                        <?php for ($i = 0; $i < 8; $i++): ?>
-                            <div class="ds-wm-item"><?= htmlspecialchars($wmText) ?></div>
-                        <?php endfor; ?>
-                    </div>
-                    <div id="dsProtectedContent" class="p-1 text-center text-white small"></div>
-                </div>
-            </div>
+<!-- Premium Full-Screen Protected Viewer -->
+<div class="ds-viewer-backdrop" id="dsProtectedModal" oncontextmenu="return false;" ondragstart="return false;">
+    <div class="ds-viewer-topbar">
+        <div class="ds-viewer-title" id="dsMatTitle">સુરક્ષિત સામગ્રી</div>
+        <div class="ds-viewer-tools">
+            <button type="button" class="ds-vtool-btn" onclick="dsZoomViewer(-0.35)" aria-label="Zoom Out"><i class="bi bi-dash-lg"></i></button>
+            <button type="button" class="ds-vtool-btn" id="dsZoomPctBtn" onclick="dsResetViewerZoom()">100%</button>
+            <button type="button" class="ds-vtool-btn" onclick="dsZoomViewer(0.35)" aria-label="Zoom In"><i class="bi bi-plus-lg"></i></button>
+            <button type="button" class="ds-vtool-btn" onclick="closeProtectedViewer()" aria-label="Close"><i class="bi bi-x-lg"></i></button>
         </div>
     </div>
+    <div class="ds-viewer-viewport" id="dsViewerViewport">
+        <div class="ds-viewer-content" id="dsProtectedContent"></div>
+    </div>
+    <div class="ds-viewer-hint">ઝૂમ કરવા માટે બે આંગળી (Pinch) અથવા Double-Tap કરો</div>
 </div>
 
 <div class="ds-privacy-shield" id="dsPrivacyShield" onclick="this.classList.remove('is-active');">
@@ -322,6 +370,38 @@ function toggleDesignPick(designId, btn) {
       }).catch(function() { btn.disabled = false; });
 }
 
+var dsViewerScale = 1;
+
+function dsApplyViewerZoom() {
+    var box = document.getElementById('dsProtectedContent');
+    var pct = document.getElementById('dsZoomPctBtn');
+    if (box) {
+        box.style.transform = 'scale(' + dsViewerScale.toFixed(2) + ')';
+        if (dsViewerScale > 1) {
+            box.style.marginBottom = Math.round((dsViewerScale - 1) * 320) + 'px';
+        } else {
+            box.style.marginBottom = '0px';
+        }
+    }
+    if (pct) pct.textContent = Math.round(dsViewerScale * 100) + '%';
+}
+
+function dsZoomViewer(delta) {
+    dsViewerScale = Math.min(3.5, Math.max(1, dsViewerScale + delta));
+    dsApplyViewerZoom();
+}
+
+function dsResetViewerZoom() {
+    dsViewerScale = 1;
+    dsApplyViewerZoom();
+}
+
+function closeProtectedViewer() {
+    var modalEl = document.getElementById('dsProtectedModal');
+    if (modalEl) modalEl.classList.remove('show');
+    dsResetViewerZoom();
+}
+
 function openProtectedMaterial(id, type, title) {
     var modalEl = document.getElementById('dsProtectedModal');
     var titleEl = document.getElementById('dsMatTitle');
@@ -331,11 +411,12 @@ function openProtectedMaterial(id, type, title) {
     if (titleEl) titleEl.textContent = title;
     if (!box) return;
 
+    dsResetViewerZoom();
     var srcUrl = '/public/student/material_view.php?id=' + encodeURIComponent(id) + '&t=' + Date.now();
     if (type === 'image') {
         box.innerHTML = '<img src="' + srcUrl + '" alt="Protected Chart" draggable="false">';
     } else {
-        box.innerHTML = '<div class="py-5">PDF લોડ થઈ રહી છે...</div>';
+        box.innerHTML = '<div class="py-5 text-white-50">PDF લોડ થઈ રહી છે...</div>';
         function renderPdfDoc() {
             pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
             pdfjsLib.getDocument({ url: srcUrl, withCredentials: true }).promise.then(function(pdf) {
@@ -343,11 +424,10 @@ function openProtectedMaterial(id, type, title) {
                 for (var p = 1; p <= pdf.numPages; p++) {
                     (function(pageNum) {
                         pdf.getPage(pageNum).then(function(page) {
-                            var viewport = page.getViewport({ scale: 1.5 });
+                            var viewport = page.getViewport({ scale: 1.6 });
                             var canvas = document.createElement('canvas');
                             canvas.width = viewport.width;
                             canvas.height = viewport.height;
-                            canvas.style.marginBottom = '8px';
                             box.appendChild(canvas);
                             page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport });
                         });
@@ -370,10 +450,50 @@ function openProtectedMaterial(id, type, title) {
         }
     }
 
-    if (modalEl && window.bootstrap && window.bootstrap.Modal) {
-        window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
-    }
+    if (modalEl) modalEl.classList.add('show');
 }
+
+(function() {
+    var vp = document.getElementById('dsViewerViewport');
+    var pinchStartDist = 0;
+    var pinchStartScale = 1;
+    var lastTap = 0;
+
+    if (vp) {
+        vp.addEventListener('touchstart', function(e) {
+            if (e.touches && e.touches.length === 2) {
+                var dx = e.touches[0].clientX - e.touches[1].clientX;
+                var dy = e.touches[0].clientY - e.touches[1].clientY;
+                pinchStartDist = Math.hypot(dx, dy);
+                pinchStartScale = dsViewerScale;
+            }
+        }, { passive: true });
+
+        vp.addEventListener('touchmove', function(e) {
+            if (e.touches && e.touches.length === 2 && pinchStartDist > 0) {
+                var dx = e.touches[0].clientX - e.touches[1].clientX;
+                var dy = e.touches[0].clientY - e.touches[1].clientY;
+                var dist = Math.hypot(dx, dy);
+                dsViewerScale = Math.min(3.5, Math.max(1, pinchStartScale * (dist / pinchStartDist)));
+                dsApplyViewerZoom();
+            }
+        }, { passive: true });
+
+        vp.addEventListener('touchend', function(e) {
+            if (e.touches && e.touches.length < 2) {
+                pinchStartDist = 0;
+            }
+            if (!e.touches || e.touches.length === 0) {
+                var now = Date.now();
+                if (now - lastTap <= 280) {
+                    dsViewerScale = dsViewerScale > 1.2 ? 1 : 2.1;
+                    dsApplyViewerZoom();
+                }
+                lastTap = now;
+            }
+        }, { passive: true });
+    }
+})();
 
 (function() {
     function shieldOn() {
@@ -404,6 +524,12 @@ function openProtectedMaterial(id, type, title) {
             e.preventDefault();
             shieldOn();
         }
+    });
+    document.addEventListener('keyup', function(e) {
+        if (e.key === 'PrintScreen') shieldOn();
+    });
+    document.addEventListener('mouseleave', function() {
+        shieldOn();
     });
 })();
 </script>

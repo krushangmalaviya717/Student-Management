@@ -4,7 +4,7 @@ class LearningService
 {
     private static bool $schemaChecked = false;
 
-    public static function categories(): array
+    public static function defaultCategories(): array
     {
         return [
             'sleeve' => 'સ્લીવ્સ (Sleeve)',
@@ -13,6 +13,18 @@ class LearningService
             'chaniya_choli' => 'ચણિયા ચોળી (Chaniya Choli)',
             'other' => 'અન્ય (Other)',
         ];
+    }
+
+    public static function categories(): array
+    {
+        self::ensureSchema();
+        try {
+            $rows = db()->query("SELECT slug, name FROM learning_categories ORDER BY sort_order ASC, id ASC")->fetchAll(PDO::FETCH_KEY_PAIR);
+            if (!empty($rows)) {
+                return $rows;
+            }
+        } catch (Throwable $e) {}
+        return self::defaultCategories();
     }
 
     public static function difficulties(): array
@@ -30,6 +42,26 @@ class LearningService
             return;
         }
         $pdo = db();
+        $pdo->exec("
+            CREATE TABLE IF NOT EXISTS learning_categories (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                slug VARCHAR(60) NOT NULL,
+                name VARCHAR(120) NOT NULL,
+                sort_order INT NOT NULL DEFAULT 0,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_cat_slug (slug)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        ");
+
+        $catCnt = (int)$pdo->query("SELECT COUNT(*) FROM learning_categories")->fetchColumn();
+        if ($catCnt === 0) {
+            $insCat = $pdo->prepare("INSERT INTO learning_categories (slug, name, sort_order) VALUES (?, ?, ?)");
+            $idx = 1;
+            foreach (self::defaultCategories() as $slug => $name) {
+                $insCat->execute([$slug, $name, $idx++]);
+            }
+        }
+
         $pdo->exec("
             CREATE TABLE IF NOT EXISTS learning_designs (
                 id INT AUTO_INCREMENT PRIMARY KEY,
