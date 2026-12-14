@@ -1224,3 +1224,303 @@ img.ds-face-avatar {
   border: 1.5px solid #ffffff;
   box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.25);
 }
+
+.ds-nav-dot {
+  position: absolute;
+  top: 6px;
+  right: calc(50% - 14px);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  border: 1.5px solid #ffffff;
+}
+
+.ds-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+  cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+/* Tactile Tap Feedback */
+.btn-app:active,
+.ds-quick-card:active,
+.mobile-bottom-nav .nav-item:active,
+.ds-icon-btn:active,
+.ds-chip-btn:active {
+  transform: scale(0.98);
+}
+
+/* Compact Dismissible Promo Strip (PWA Install + Push Notification) */
+.ds-promo-strip {
+  position: relative;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ds-promo-strip .ds-promo-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(15, 23, 42, 0.28);
+  color: #ffffff;
+  font-size: 0.85rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ds-promo-strip .pwa-install-card {
+  margin-bottom: 0 !important;
+  padding: 12px 38px 12px 14px !important;
+  border-radius: 16px !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+}
+
+.ds-promo-strip .pwa-install-big-btn {
+  width: auto !important;
+  flex-shrink: 0;
+  padding: 7px 12px !important;
+  font-size: 0.78rem !important;
+  border-radius: 10px !important;
+}
+
+/* Quick Reason Chips (Requests Page) */
+.ds-chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.ds-chip-btn {
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-dark);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.ds-chip-btn.is-selected {
+  background: var(--primary-light);
+  border-color: var(--primary-accent);
+  color: var(--primary);
+}
+
+.ds-days-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--primary-light);
+  color: var(--primary);
+  font-size: 0.78rem;
+  font-weight: 700;
+  margin-top: 6px;
+}
+
+/* ================= DARK MODE SUPPORT ================= */
+html[data-theme="dark"] {
+  --primary: #60a5fa;
+  --primary-accent: #3b82f6;
+  --primary-light: rgba(59, 130, 246, 0.16);
+  --secondary: #f1f5f9;
+  --bg-color: #0b1120;
+  --text-dark: #f1f5f9;
+  --text-muted: #94a3b8;
+  --card-bg: #111827;
+  --border-color: #1f2937;
+  --shadow-soft: 0 10px 25px -5px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 2px 8px -2px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="dark"] body {
+  background-color: var(--bg-color);
+  color: var(--text-dark);
+}
+
+html[data-theme="dark"] .app-header,
+html[data-theme="dark"] .mobile-bottom-nav {
+  background: rgba(17, 24, 39, 0.96);
+  border-color: var(--border-color);
+}
+
+html[data-theme="dark"] .card-app,
+html[data-theme="dark"] .login-card,
+html[data-theme="dark"] .ds-progress-card,
+html[data-theme="dark"] .ds-quick-card,
+html[data-theme="dark"] .ds-feed-row,
+html[data-theme="dark"] .ds-notice-empty,
+html[data-theme="dark"] .ds-notice-banner,
+html[data-theme="dark"] .list-group-item {
+  background-color: var(--card-bg) !important;
+  border-color: var(--border-color) !important;
+  color: var(--text-dark) !important;
+}
+
+html[data-theme="dark"] .ds-bento-cell,
+html[data-theme="dark"] .form-control-app {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: var(--text-dark) !important;
+}
+
+html[data-theme="dark"] .ds-segmented {
+  background: #1e293b;
+}
+
+html[data-theme="dark"] .ds-seg-btn {
+  color: #94a3b8;
+}
+
+html[data-theme="dark"] .ds-seg-btn.active {
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+html[data-theme="dark"] .text-dark,
+html[data-theme="dark"] .ds-notices-title,
+html[data-theme="dark"] .ds-feed-title,
+html[data-theme="dark"] .ds-quick-title,
+html[data-theme="dark"] .info-value {
+  color: #f1f5f9 !important;
+}
+
+html[data-theme="dark"] .text-muted,
+html[data-theme="dark"] .ds-feed-body,
+html[data-theme="dark"] .ds-quick-sub,
+html[data-theme="dark"] .info-label {
+  color: #94a3b8 !important;
+}
+
+html[data-theme="dark"] .ds-nav-dot,
+html[data-theme="dark"] .ds-bell-dot {
+  border-color: #111827;
+}
+
+/* ================= GLOBAL STUDENT SEARCH MODAL ================= */
+.ds-search-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-color);
+  border: 1.5px solid var(--border-color);
+  border-radius: 14px;
+  padding: 9px 12px;
+}
+
+.ds-search-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 0.92rem;
+  color: var(--text-dark);
+}
+
+.ds-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.ds-search-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  text-decoration: none;
+  color: var(--text-dark);
+  transition: transform 0.1s ease, background-color 0.14s ease;
+}
+
+.ds-search-item:active {
+  transform: scale(0.98);
+}
+
+.ds-search-item-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--primary-light);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+
+.ds-search-item-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-dark);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ds-search-item-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ds-search-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg-color);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+html[data-theme="dark"] .ds-search-modal {
+  background-color: var(--card-bg);
+  color: var(--text-dark);
+}
+
+html[data-theme="dark"] .ds-search-modal .btn-close {
+  filter: invert(1);
+}
+
+html[data-theme="dark"] .bg-light {
+  background-color: #1e293b !important;
+  color: var(--text-dark) !important;
+  border-color: var(--border-color) !important;
+}

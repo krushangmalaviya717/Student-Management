@@ -1,4 +1,4 @@
-const CACHE_NAME = 'devangi-student-v11';
+const CACHE_NAME = 'devangi-student-v12';
 const ASSETS_TO_CACHE = [
   '/public/student/assets/css/student.css',
   '/public/student/install.js',
@@ -7,6 +7,72 @@ const ASSETS_TO_CACHE = [
   '/public/student/assets/icon-512.png?v=9',
   '/public/student/manifest.json?v=10'
 ];
+
+const LOADING_SHELL_HTML = `<!DOCTYPE html>
+<html lang="gu">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Devangi Student</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: linear-gradient(155deg, #070d1f 0%, #0f172a 48%, #1e3a8a 100%);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    color: #fff; text-align: center;
+  }
+  .logo-box {
+    width: 104px; height: 104px; border-radius: 50%;
+    background: #fff; padding: 6px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.35);
+    display: flex; align-items: center; justify-content: center;
+    margin-bottom: 18px; position: relative;
+  }
+  .logo-box::after {
+    content: ""; position: absolute; inset: -7px; border-radius: 50%;
+    border: 3px solid rgba(255,255,255,0.18);
+    border-top-color: #60a5fa;
+    animation: spin 0.85s linear infinite;
+  }
+  .logo-box img { width: 100%; height: 100%; object-fit: contain; border-radius: 50%; }
+  .title { font-size: 1.25rem; font-weight: 800; letter-spacing: -0.2px; }
+  .sub { font-size: 0.82rem; color: rgba(255,255,255,0.72); margin-top: 4px; }
+  .pill {
+    margin-top: 18px; padding: 6px 14px; border-radius: 999px;
+    background: rgba(255,255,255,0.12); font-size: 0.78rem; font-weight: 600;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="logo-box"><img src="/public/student/assets/logo.png" alt="Devangi Student"></div>
+  <div class="title">Devangi Student</div>
+  <div class="sub">Devangi Sewing Classes</div>
+  <div class="pill" id="dsShellMsg">લોડ થઈ રહ્યું છે...</div>
+  <script>
+    (function() {
+      fetch(window.location.href, {
+        credentials: 'same-origin',
+        redirect: 'follow',
+        headers: { 'X-DS-Bypass-SW': '1' }
+      }).then(function(res) {
+        if (res.url && res.url !== window.location.href) {
+          try { history.replaceState(null, '', res.url); } catch (e) {}
+        }
+        return res.text();
+      }).then(function(html) {
+        document.open();
+        document.write(html);
+        document.close();
+      }).catch(function() {
+        var el = document.getElementById('dsShellMsg');
+        if (el) el.innerHTML = 'ઇન્ટરનેટ કનેક્શન નથી • <a href="" style="color:#93c5fd;">ફરી પ્રયાસ કરો</a>';
+      });
+    })();
+  </script>
+</body>
+</html>`;
 
 function isStaticAsset(url) {
   if (url.origin === self.location.origin) {
@@ -78,7 +144,23 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Network-First for PHP/HTML pages with cache fallback when offline
+  // Navigation requests: show instant Loading Screen if server takes > 120ms (no black screen!)
+  if (e.request.mode === 'navigate' && e.request.headers.get('X-DS-Bypass-SW') !== '1') {
+    e.respondWith((async () => {
+      const netPromise = fetch(e.request).catch(() => null);
+      const timerPromise = new Promise((resolve) => setTimeout(() => resolve('TIMEOUT'), 120));
+      const winner = await Promise.race([netPromise, timerPromise]);
+      if (winner && winner !== 'TIMEOUT') {
+        return winner;
+      }
+      return new Response(LOADING_SHELL_HTML, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }
+      });
+    })());
+    return;
+  }
+
+  // Network-First for other requests with cache fallback when offline
   e.respondWith(
     fetch(e.request).catch(() => {
       return caches.match(e.request);

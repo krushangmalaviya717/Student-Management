@@ -88,21 +88,33 @@ $requests = $stmtReqs->fetchAll();
         <div class="row g-2 mb-2" id="dateRangeRow">
             <div class="col-6">
                 <div class="form-group">
-                    <label class="form-label small" id="startDateLbl">Start Date</label>
-                    <input type="date" name="start_date" class="form-control-app" required value="<?= date('Y-m-d') ?>">
+                    <label class="form-label small" id="startDateLbl">શરૂઆતની તારીખ</label>
+                    <input type="date" name="start_date" id="reqStartDate" class="form-control-app" required value="<?= date('Y-m-d') ?>" onchange="dsUpdateRequestDays()">
                 </div>
             </div>
             <div class="col-6" id="endDateCol">
                 <div class="form-group">
-                    <label class="form-label small">End Date</label>
-                    <input type="date" name="end_date" class="form-control-app" value="<?= date('Y-m-d') ?>">
+                    <label class="form-label small">અંતિમ તારીખ</label>
+                    <input type="date" name="end_date" id="reqEndDate" class="form-control-app" value="<?= date('Y-m-d') ?>" onchange="dsUpdateRequestDays()">
                 </div>
+            </div>
+            <div class="col-12" id="dsTotalDaysWrap">
+                <span class="ds-days-pill" id="dsTotalDaysPill">
+                    <i class="bi bi-calendar-range"></i>
+                    <span id="dsTotalDaysText">કુલ 1 દિવસ</span>
+                </span>
             </div>
         </div>
 
         <div class="form-group mb-3">
-            <label class="form-label small fw-bold" id="reasonLbl">Reason / Details</label>
-            <textarea name="reason" id="reasonInput" class="form-control-app" rows="3" placeholder="Explain reason for leave, pause, or request details..." required><?php
+            <label class="form-label small fw-bold" id="reasonLbl">કારણ / વિગત</label>
+            <div class="ds-chip-group" id="dsReasonChips">
+                <button type="button" class="ds-chip-btn" onclick="dsPickReason(this, 'બહારગામ જવાનું છે')">બહારગામ જવાનું છે</button>
+                <button type="button" class="ds-chip-btn" onclick="dsPickReason(this, 'તબિયત સારી નથી')">તબિયત સારી નથી</button>
+                <button type="button" class="ds-chip-btn" onclick="dsPickReason(this, 'પરીક્ષા / અભ્યાસ છે')">પરીક્ષા / અભ્યાસ</button>
+                <button type="button" class="ds-chip-btn" onclick="dsPickReason(this, 'ઘરે પ્રસંગ છે')">ઘરે પ્રસંગ છે</button>
+            </div>
+            <textarea name="reason" id="reasonInput" class="form-control-app" rows="3" placeholder="રજા, મોકૂફી કે અરજીનું કારણ લખો..." required><?php
                 if (!empty($preCourseName)) {
                     echo "હું " . htmlspecialchars($preCourseName) . " માં એડમિશન / રી-કોર્સ કરવા ઈચ્છું છું.";
                 }
@@ -170,14 +182,57 @@ $requests = $stmtReqs->fetchAll();
 </div>
 
 <script>
+function dsUpdateRequestDays() {
+    var typeEl = document.getElementById('reqTypeSelect');
+    var daysWrap = document.getElementById('dsTotalDaysWrap');
+    var daysText = document.getElementById('dsTotalDaysText');
+    var startEl = document.getElementById('reqStartDate');
+    var endEl = document.getElementById('reqEndDate');
+    if (!daysWrap || !daysText || !startEl || !endEl) return;
+
+    if (typeEl && typeEl.value === 're_course') {
+        daysWrap.style.display = 'none';
+        return;
+    }
+    daysWrap.style.display = '';
+
+    if (startEl.value) {
+        endEl.min = startEl.value;
+        if (endEl.value && endEl.value < startEl.value) {
+            endEl.value = startEl.value;
+        }
+    }
+    if (startEl.value && endEl.value) {
+        var d1 = new Date(startEl.value + 'T00:00:00');
+        var d2 = new Date(endEl.value + 'T00:00:00');
+        var diff = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
+        daysText.textContent = 'કુલ ' + diff + ' દિવસ';
+    } else {
+        daysText.textContent = 'કુલ 1 દિવસ';
+    }
+}
+
+function dsPickReason(btn, text) {
+    var input = document.getElementById('reasonInput');
+    if (!input) return;
+    document.querySelectorAll('#dsReasonChips .ds-chip-btn').forEach(function(b) {
+        b.classList.remove('is-selected');
+    });
+    btn.classList.add('is-selected');
+    input.value = text;
+    input.focus();
+}
+
 function onRequestTypeChange(val) {
     var endCol = document.getElementById('endDateCol');
     var startLbl = document.getElementById('startDateLbl');
     var reasonLbl = document.getElementById('reasonLbl');
     var reasonInput = document.getElementById('reasonInput');
+    var chips = document.getElementById('dsReasonChips');
 
     if (val === 're_course') {
         endCol.style.display = 'none';
+        if (chips) chips.style.display = 'none';
         startLbl.innerText = 'અંદાજિત કઈ તારીખથી શરૂ કરવું છે?';
         reasonLbl.innerText = 'કયો કોર્સ કરવો છે? (વિગત)';
         if (!reasonInput.value) {
@@ -185,6 +240,7 @@ function onRequestTypeChange(val) {
         }
     } else if (val === 'pause') {
         endCol.style.display = 'block';
+        if (chips) chips.style.display = 'flex';
         startLbl.innerText = 'કઈ તારીખથી સ્ટોપ કરવું છે?';
         var endLbl = endCol.querySelector('label');
         if (endLbl) endLbl.innerText = 'કઈ તારીખ પછી પાછા આવશો? (અંદાજિત)';
@@ -192,10 +248,12 @@ function onRequestTypeChange(val) {
         reasonInput.placeholder = 'લાંબા સમય સુધી ન આવી શકવાનું કારણ લખો...';
     } else {
         endCol.style.display = 'block';
+        if (chips) chips.style.display = 'flex';
         startLbl.innerText = 'ક્યારથી (Start Date)';
         reasonLbl.innerText = 'કારણ (Reason)';
         reasonInput.placeholder = 'રજા પાડવાનું અથવા કોર્સ લંબાવવાનું કારણ જણાવો...';
     }
+    dsUpdateRequestDays();
 }
 var reqSelect = document.getElementById('reqTypeSelect');
 if (reqSelect) {

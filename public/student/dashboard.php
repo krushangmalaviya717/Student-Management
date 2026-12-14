@@ -68,28 +68,46 @@ try {
 
 $latestNotice = ($hasUnreadNotices && !empty($latestUnreadNotice)) ? $latestUnreadNotice : null;
 
+// Today's Class & Next Holiday Check (using existing holidays table)
+$todayHolidayReason = null;
+$nextHoliday = null;
+$isSundayToday = ((int)date('w') === 0);
+if (!empty($s['joined_batch_id'])) {
+    try {
+        $stmtTH = db()->prepare("SELECT reason FROM holidays WHERE batch_id = ? AND holiday_date = CURDATE() LIMIT 1");
+        $stmtTH->execute([(int)$s['joined_batch_id']]);
+        $th = $stmtTH->fetchColumn();
+        if ($th !== false) {
+            $todayHolidayReason = $th ?: 'સંસ્થા તરફથી રજા';
+        }
+        $stmtNH = db()->prepare("SELECT holiday_date, reason FROM holidays WHERE batch_id = ? AND holiday_date > CURDATE() ORDER BY holiday_date ASC LIMIT 1");
+        $stmtNH->execute([(int)$s['joined_batch_id']]);
+        $nextHoliday = $stmtNH->fetch(PDO::FETCH_ASSOC) ?: null;
+    } catch (Throwable $e) {}
+}
+
 $statusLabels = [
-    'draft' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'Draft'],
-    'confirmed' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'Confirmed'],
-    'waiting_ready' => ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'Waiting (Ready)'],
-    'waiting_future_date' => ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'Waiting (Future Date)'],
-    'waiting_date_not_confirmed' => ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'Waiting (Pending Date)'],
-    'joining_confirmed' => ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'Joining Confirmed'],
-    'active' => ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'Active'],
-    'extended' => ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'Active (Extended)'],
-    'course_completed' => ['લુક' => 'badge-completed', 'ટેક્સ્ટ' => 'Completed'],
-    'cancelled' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'Cancelled'],
+    'draft' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'ડ્રાફ્ટ'],
+    'confirmed' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'કન્ફર્મ'],
+    'waiting_ready' => ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'વેઇટિંગ (તૈયાર)'],
+    'waiting_future_date' => ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'વેઇટિંગ (આગામી તારીખ)'],
+    'waiting_date_not_confirmed' => ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'વેઇટિંગ (તારીખ બાકી)'],
+    'joining_confirmed' => ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'જોઇનિંગ કન્ફર્મ'],
+    'active' => ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'સક્રિય'],
+    'extended' => ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'સક્રિય (એક્સટેન્ડેડ)'],
+    'course_completed' => ['લુક' => 'badge-completed', 'ટેક્સ્ટ' => 'કોર્સ પૂર્ણ'],
+    'cancelled' => ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => 'રદ'],
 ];
 
 if ($isCourseCompleted) {
-    $currStatus = ['લુક' => 'badge-completed', 'ટેક્સ્ટ' => 'Course Completed'];
+    $currStatus = ['લુક' => 'badge-completed', 'ટેક્સ્ટ' => 'કોર્સ પૂર્ણ'];
 } elseif ($isPaused) {
-    $currStatus = ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'On Hold (Paused)'];
+    $currStatus = ['લુક' => 'badge-waiting', 'ટેક્સ્ટ' => 'મોકૂફ (On Hold)'];
 } elseif ($isJoined) {
     if ($totalExtensionDays > 0) {
-        $currStatus = ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'Active (+' . $totalExtensionDays . ' Days Ext.)'];
+        $currStatus = ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'સક્રિય (+' . $totalExtensionDays . ' દિવસ)'];
     } else {
-        $currStatus = ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'Active'];
+        $currStatus = ['લુક' => 'badge-active', 'ટેક્સ્ટ' => 'સક્રિય'];
     }
 } else {
     $currStatus = $statusLabels[$s['status']] ?? ['લુક' => 'badge-draft', 'ટેક્સ્ટ' => $s['status']];
@@ -131,53 +149,7 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
 
 <div class="ds-stagger">
 
-<!-- Notice Banner (Only when unread) -->
-<?php if ($latestNotice): ?>
-<a href="/public/student/notices.php" class="ds-notice-banner text-decoration-none">
-    <div class="ds-notice-icon"><i class="bi bi-bell-fill"></i></div>
-    <div style="min-width:0;flex:1;">
-        <div class="fw-bold text-dark" style="font-size: 0.9rem;"><?= htmlspecialchars($latestNotice['title']) ?></div>
-        <div class="text-muted mt-1" style="font-size: 0.8rem; line-height: 1.45;"><?= nl2br(htmlspecialchars($latestNotice['content'])) ?></div>
-    </div>
-    <i class="bi bi-chevron-right text-muted align-self-center"></i>
-</a>
-<?php endif; ?>
-
-<!-- PWA Install Banner on Dashboard -->
-<div id="pwaInstallCard" class="pwa-install-card mb-3">
-    <div class="d-flex align-items-center gap-2">
-        <div style="background: rgba(255,255,255,0.18); width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem; flex-shrink: 0;">
-            <i class="bi bi-phone-fill"></i>
-        </div>
-        <div>
-            <div class="fw-bold" style="font-size: 0.95rem;">મોબાઈલ એપ ઇન્સ્ટોલ કરો</div>
-            <div class="opacity-75" style="font-size: 0.78rem;">ઝડપી એક્સેસ માટે હોમ સ્ક્રીન પર રાખો</div>
-        </div>
-    </div>
-    <button type="button" class="pwa-install-big-btn pwa-install-trigger" style="padding: 11px 14px; font-size: 0.95rem;" onclick="triggerPwaInstall();">
-        <i class="bi bi-download"></i>
-        <span>એપ ઇન્સ્ટોલ કરો (Install App)</span>
-    </button>
-</div>
-
-<!-- Mobile Push Notification Opt-In Card (shown whenever notifications are not ON) -->
-<div id="pushNotifyCard" class="pwa-install-card mb-3" style="display:none; background: linear-gradient(135deg, #064e3b 0%, #059669 55%, #10b981 100%); box-shadow: 0 12px 26px -6px rgba(5, 150, 105, 0.32);">
-    <div class="d-flex align-items-center gap-2">
-        <div style="background: rgba(255,255,255,0.18); width: 42px; height: 42px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem; flex-shrink: 0;">
-            <i class="bi bi-bell-fill"></i>
-        </div>
-        <div>
-            <div class="fw-bold" style="font-size: 0.95rem;" id="pushNotifyTitle">નોટિફિકેશન ચાલુ કરો</div>
-            <div class="opacity-75" style="font-size: 0.78rem;" id="pushNotifyDesc">ક્લાસની નોટિસ, રજા અને ફી અપડેટ્સ મોબાઇલમાં મેળવો</div>
-        </div>
-    </div>
-    <button type="button" id="pushNotifyBtn" class="pwa-install-big-btn" style="padding: 11px 14px; font-size: 0.95rem; color: #065f46;" onclick="enableStudentPushNotifications();">
-        <i class="bi bi-bell-fill"></i>
-        <span id="pushNotifyBtnText">નોટિફિકેશન ચાલુ કરો (Allow)</span>
-    </button>
-</div>
-
-<!-- Student ID Hero Card -->
+<!-- Student ID Hero Card (Top Priority) -->
 <div class="ds-hero">
     <div class="ds-hero-top">
         <div class="ds-hero-identity">
@@ -201,23 +173,114 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
 
     <div class="ds-hero-strip">
         <div class="ds-hero-stat">
-            <div class="ds-hero-stat-label">Batch</div>
+            <div class="ds-hero-stat-label">બેચ</div>
             <div class="ds-hero-stat-val"><?= htmlspecialchars($assignedBatchLabel) ?></div>
         </div>
         <div class="ds-hero-stat">
             <?php if ($isCourseCompleted): ?>
-                <div class="ds-hero-stat-label">Course</div>
-                <div class="ds-hero-stat-val">100% Completed</div>
+                <div class="ds-hero-stat-label">કોર્સ</div>
+                <div class="ds-hero-stat-val">૧૦૦% પૂર્ણ</div>
             <?php elseif ($isJoined): ?>
-                <div class="ds-hero-stat-label">Remaining</div>
-                <div class="ds-hero-stat-val"><?= $daysRemaining ?> Days Left</div>
+                <div class="ds-hero-stat-label">બાકી સમય</div>
+                <div class="ds-hero-stat-val"><?= $daysRemaining ?> દિવસ બાકી</div>
             <?php else: ?>
-                <div class="ds-hero-stat-label">Fee Paid</div>
+                <div class="ds-hero-stat-label">જમા ફી</div>
                 <div class="ds-hero-stat-val">₹<?= number_format($totalPaid) ?></div>
             <?php endif; ?>
         </div>
     </div>
 </div>
+
+<!-- Notice Banner (Only when unread) -->
+<?php if ($latestNotice): ?>
+<a href="/public/student/notices.php" class="ds-notice-banner text-decoration-none">
+    <div class="ds-notice-icon"><i class="bi bi-bell-fill"></i></div>
+    <div style="min-width:0;flex:1;">
+        <div class="fw-bold text-dark" style="font-size: 0.9rem;"><?= htmlspecialchars($latestNotice['title']) ?></div>
+        <div class="text-muted mt-1" style="font-size: 0.8rem; line-height: 1.45;"><?= nl2br(htmlspecialchars($latestNotice['content'])) ?></div>
+    </div>
+    <i class="bi bi-chevron-right text-muted align-self-center"></i>
+</a>
+<?php endif; ?>
+
+<!-- Today's Class & Holiday Status Strip -->
+<?php if ($isJoined && !$isCourseCompleted): ?>
+<a href="/public/student/holidays.php" class="card-app mb-3 text-decoration-none d-flex align-items-center justify-content-between gap-2" style="padding: 12px 15px; border-radius: 16px;">
+    <div class="d-flex align-items-center gap-2" style="min-width:0;">
+        <div class="ds-search-item-icon" style="<?= ($todayHolidayReason || $isSundayToday) ? 'background:#fee2e2;color:#b91c1c;' : '' ?>">
+            <i class="bi <?= ($todayHolidayReason || $isSundayToday) ? 'bi-calendar-x-fill' : 'bi-calendar-check-fill' ?>"></i>
+        </div>
+        <div style="min-width:0;">
+            <?php if ($todayHolidayReason): ?>
+                <div class="fw-bold text-danger" style="font-size:0.86rem;">આજે ક્લાસમાં રજા છે (<?= htmlspecialchars($todayHolidayReason) ?>)</div>
+            <?php elseif ($isSundayToday): ?>
+                <div class="fw-bold text-dark" style="font-size:0.86rem;">આજે રવિવાર — ક્લાસ બંધ</div>
+            <?php elseif ($isPaused): ?>
+                <div class="fw-bold" style="font-size:0.86rem;color:#b45309;">કોર્સ હાલ Pause છે — વિગત જુઓ</div>
+            <?php else: ?>
+                <div class="fw-bold text-dark" style="font-size:0.86rem;">આજે ક્લાસ ચાલુ છે • કેલેન્ડર જુઓ</div>
+            <?php endif; ?>
+            <?php if ($nextHoliday): ?>
+                <div class="text-muted text-truncate" style="font-size:0.74rem;">આગામી રજા: <?= date('d M', strtotime($nextHoliday['holiday_date'])) ?> (<?= htmlspecialchars($nextHoliday['reason'] ?: 'રજા') ?>)</div>
+            <?php else: ?>
+                <div class="text-muted" style="font-size:0.74rem;">રજાઓ અને અંતિમ તારીખની ગણતરી</div>
+            <?php endif; ?>
+        </div>
+    </div>
+    <i class="bi bi-chevron-right text-muted"></i>
+</a>
+<?php endif; ?>
+
+<!-- Compact Dismissible Promo Strip (PWA Install + Push Notification) -->
+<div id="dsPromoStrip" class="ds-promo-strip">
+    <button type="button" class="ds-promo-close" onclick="dismissDsPromo();" aria-label="બંધ કરો" title="બંધ કરો">&times;</button>
+
+    <div id="pwaInstallCard" class="pwa-install-card">
+        <div class="d-flex align-items-center gap-2" style="min-width:0;">
+            <div style="background: rgba(255,255,255,0.18); width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 1.05rem; flex-shrink: 0;">
+                <i class="bi bi-phone-fill"></i>
+            </div>
+            <div style="min-width:0;">
+                <div class="fw-bold text-truncate" style="font-size: 0.86rem;">મોબાઈલ એપ ઇન્સ્ટોલ કરો</div>
+                <div class="opacity-75 text-truncate" style="font-size: 0.72rem;">હોમ સ્ક્રીન પર ઝડપી એક્સેસ</div>
+            </div>
+        </div>
+        <button type="button" class="pwa-install-big-btn pwa-install-trigger" onclick="triggerPwaInstall();">
+            <i class="bi bi-download"></i> ઇન્સ્ટોલ
+        </button>
+    </div>
+
+    <div id="pushNotifyCard" class="pwa-install-card" style="display:none; background: linear-gradient(135deg, #064e3b 0%, #059669 55%, #10b981 100%); box-shadow: 0 8px 20px -6px rgba(5, 150, 105, 0.28);">
+        <div class="d-flex align-items-center gap-2" style="min-width:0;">
+            <div style="background: rgba(255,255,255,0.18); width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 1.05rem; flex-shrink: 0;">
+                <i class="bi bi-bell-fill"></i>
+            </div>
+            <div style="min-width:0;">
+                <div class="fw-bold text-truncate" style="font-size: 0.86rem;" id="pushNotifyTitle">નોટિફિકેશન ચાલુ કરો</div>
+                <div class="opacity-75 text-truncate" style="font-size: 0.72rem;" id="pushNotifyDesc">નોટિસ, રજા અને ફી અપડેટ્સ માટે</div>
+            </div>
+        </div>
+        <button type="button" id="pushNotifyBtn" class="pwa-install-big-btn" style="color: #065f46;" onclick="enableStudentPushNotifications();">
+            <i class="bi bi-bell-fill"></i>
+            <span id="pushNotifyBtnText">ચાલુ કરો</span>
+        </button>
+    </div>
+</div>
+<script>
+(function() {
+    try {
+        if (localStorage.getItem('ds_promo_dismissed') === '1') {
+            var strip = document.getElementById('dsPromoStrip');
+            if (strip) strip.style.display = 'none';
+        }
+    } catch (e) {}
+})();
+function dismissDsPromo() {
+    var strip = document.getElementById('dsPromoStrip');
+    if (strip) strip.style.display = 'none';
+    try { localStorage.setItem('ds_promo_dismissed', '1'); } catch (e) {}
+}
+</script>
 
 <?php if (($s['form_status'] ?? '') === 'draft' || ($s['status'] ?? '') === 'draft'): ?>
 <!-- Form Registration Pending Confirmation Banner -->
@@ -325,10 +388,15 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
         </div>
     </div>
 
-    <!-- Certificate Button -->
-    <a href="/public/student/certificate.php" target="_blank" class="btn btn-primary w-100 fw-bold py-2 shadow-sm" style="background: #4338ca; border-color: #4338ca;">
-        <i class="bi bi-award-fill me-2"></i> View Certificate
-    </a>
+    <!-- Certificate & Practice Buttons -->
+    <div class="d-grid gap-2">
+        <a href="/public/student/certificate.php" target="_blank" class="btn btn-primary w-100 fw-bold py-2 shadow-sm" style="background: #4338ca; border-color: #4338ca;">
+            <i class="bi bi-award-fill me-2"></i> સર્ટિફિકેટ જુઓ (Certificate)
+        </a>
+        <a href="/public/student/practice.php" class="btn btn-outline-primary w-100 fw-bold py-2">
+            <i class="bi bi-scissors me-2"></i> પ્રેક્ટિસ / રિવિઝન સ્લોટ બુક કરો
+        </a>
+    </div>
 </div>
 <?php endif; ?>
 
@@ -340,10 +408,10 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
             <span style="width: 30px; height: 30px; border-radius: 9px; background: #eff6ff; color: #1e3a8a; display: inline-flex; align-items: center; justify-content: center; font-size: 0.95rem;">
                 <i class="bi bi-graph-up-arrow"></i>
             </span>
-            <span>Course Progress</span>
+            <span>કોર્સ પ્રગતિ</span>
         </div>
         <span class="fw-bold" style="font-size: 0.78rem; color: #1e3a8a; background: #eff6ff; border: 1px solid #dbeafe; padding: 4px 10px; border-radius: 999px;">
-            <?= $daysRemaining ?> Days Left
+            <?= $daysRemaining ?> દિવસ બાકી
         </span>
     </div>
 
@@ -363,16 +431,16 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
             </svg>
             <div class="ds-ring-center">
                 <span class="ds-ring-pct"><?= (int)$percentComplete ?>%</span>
-                <span class="ds-ring-sub">Done</span>
+                <span class="ds-ring-sub">પૂર્ણ</span>
             </div>
         </div>
         <div style="flex:1;min-width:0;">
             <div class="d-flex justify-content-between align-items-center mb-2">
-                <span class="text-muted" style="font-size: 0.78rem;">Started On</span>
+                <span class="text-muted" style="font-size: 0.78rem;">શરૂઆતની તારીખ</span>
                 <span class="fw-bold text-dark" style="font-size: 0.85rem;"><?= date('d M, Y', strtotime($s['entry_date'])) ?></span>
             </div>
             <div class="d-flex justify-content-between align-items-center">
-                <span class="text-muted" style="font-size: 0.78rem;">Last Class</span>
+                <span class="text-muted" style="font-size: 0.78rem;">છેલ્લો દિવસ</span>
                 <span class="fw-bold text-primary" style="font-size: 0.85rem;"><?= date('d M, Y', strtotime($s['final_expiry_date'])) ?></span>
             </div>
         </div>
@@ -380,18 +448,18 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
 
     <div class="ds-bento-3">
         <div class="ds-bento-cell">
-            <div class="ds-bento-cell-label">Base</div>
-            <div class="ds-bento-cell-val">45 Days</div>
+            <div class="ds-bento-cell-label">મૂળ દિવસો</div>
+            <div class="ds-bento-cell-val">45 દિવસ</div>
         </div>
         <div class="ds-bento-cell">
-            <div class="ds-bento-cell-label">Extension</div>
+            <div class="ds-bento-cell-label">એક્સટેન્શન</div>
             <div class="ds-bento-cell-val <?= $totalExtensionDays > 0 ? 'text-warning' : 'text-muted' ?>">
-                <?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' Days' : 'None' ?>
+                <?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' દિવસ' : 'કોઈ નહીં' ?>
             </div>
         </div>
         <div class="ds-bento-cell">
-            <div class="ds-bento-cell-label">Validity</div>
-            <div class="ds-bento-cell-val text-success"><?= 45 + $totalExtensionDays ?> Days</div>
+            <div class="ds-bento-cell-label">કુલ માન્યતા</div>
+            <div class="ds-bento-cell-val text-success"><?= 45 + $totalExtensionDays ?> દિવસ</div>
         </div>
     </div>
 
@@ -404,91 +472,108 @@ $ringOffset = $ringCircumference * (1 - ($percentComplete / 100));
 </div>
 <?php endif; ?>
 
+<?php if ($balanceDue > 0): ?>
+<!-- Pending Fee Action Pill -->
+<div class="card-app mb-3" style="border-radius: 16px; padding: 14px 16px; border: 1.5px solid #fecaca; background: #fef2f2;">
+    <div class="d-flex align-items-center justify-content-between gap-2">
+        <div>
+            <div class="fw-bold text-danger" style="font-size: 0.9rem;"><i class="bi bi-exclamation-circle-fill me-1"></i> ₹<?= number_format($balanceDue) ?> ફી બાકી છે</div>
+            <div class="text-muted" style="font-size: 0.76rem;">તમારું બાકી બિલ અને પહોંચ તપાસો</div>
+        </div>
+        <a href="/public/student/fees.php" class="btn btn-sm btn-danger rounded-pill px-3 fw-bold text-nowrap">
+            બાકી બિલ જુઓ
+        </a>
+    </div>
+</div>
+<?php endif; ?>
+
 <!-- Quick Actions Bento Grid -->
 <div class="ds-quick-grid">
     <?php if ($isCourseCompleted): ?>
         <a href="/public/student/certificate.php" target="_blank" class="ds-quick-card is-rose">
             <div class="ds-quick-icon"><i class="bi bi-award"></i></div>
             <div>
-                <div class="ds-quick-title">Certificate</div>
-                <div class="ds-quick-sub">Download PDF</div>
+                <div class="ds-quick-title">સર્ટિફિકેટ</div>
+                <div class="ds-quick-sub">PDF ડાઉનલોડ</div>
             </div>
         </a>
     <?php else: ?>
         <a href="/public/student/profile.php" class="ds-quick-card is-blue">
             <div class="ds-quick-icon"><i class="bi bi-person-badge"></i></div>
             <div>
-                <div class="ds-quick-title">My Profile</div>
-                <div class="ds-quick-sub">ID &amp; Info</div>
+                <div class="ds-quick-title">મારી પ્રોફાઇલ</div>
+                <div class="ds-quick-sub">આઈડી અને વિગત</div>
             </div>
         </a>
     <?php endif; ?>
 
     <a href="/public/student/fees.php" class="ds-quick-card is-green">
         <?php if ($balanceDue > 0): ?>
-            <span class="ds-due-chip">Due</span>
+            <span class="ds-due-chip">બાકી</span>
         <?php endif; ?>
         <div class="ds-quick-icon"><i class="bi bi-wallet2"></i></div>
         <div>
-            <div class="ds-quick-title">Fees &amp; Receipts</div>
-            <div class="ds-quick-sub"><?= $balanceDue > 0 ? '₹' . number_format($balanceDue) . ' બાકી' : 'All Paid' ?></div>
+            <div class="ds-quick-title">ફી અને પહોંચ</div>
+            <div class="ds-quick-sub"><?= $balanceDue > 0 ? '₹' . number_format($balanceDue) . ' બાકી' : 'બધી ફી જમા' ?></div>
         </div>
     </a>
 
-    <?php if (!$isJoined && !$isCourseCompleted): ?>
+    <a href="/public/student/requests.php" class="ds-quick-card is-rose">
+        <div class="ds-quick-icon"><i class="bi bi-calendar2-check"></i></div>
+        <div>
+            <div class="ds-quick-title">રજા / અરજી</div>
+            <div class="ds-quick-sub">રજા અને એક્સટેન્શન</div>
+        </div>
+    </a>
+
+    <a href="/public/student/learning.php" class="ds-quick-card is-blue">
+        <div class="ds-quick-icon"><i class="bi bi-journal-richtext"></i></div>
+        <div>
+            <div class="ds-quick-title">ડિઝાઇન અને નોટ્સ</div>
+            <div class="ds-quick-sub">ચાર્ટ્સ, PDF અને પસંદગી</div>
+        </div>
+    </a>
+
+    <a href="/public/student/measurements.php" class="ds-quick-card is-green">
+        <div class="ds-quick-icon"><i class="bi bi-rulers"></i></div>
+        <div>
+            <div class="ds-quick-title">મારી માપ બુક</div>
+            <div class="ds-quick-sub">માપ સેવ / એડિટ કરો</div>
+        </div>
+    </a>
+
+    <a href="/public/student/holidays.php" class="ds-quick-card is-amber">
+        <div class="ds-quick-icon"><i class="bi bi-calendar3"></i></div>
+        <div>
+            <div class="ds-quick-title">કેલેન્ડર અને રજાઓ</div>
+            <div class="ds-quick-sub">અંતિમ તારીખ અને Pause</div>
+        </div>
+    </a>
+
+    <?php if ($isCourseCompleted): ?>
+        <a href="/public/student/practice.php" class="ds-quick-card is-purple">
+            <div class="ds-quick-icon"><i class="bi bi-scissors"></i></div>
+            <div>
+                <div class="ds-quick-title">પ્રેક્ટિસ સ્લોટ</div>
+                <div class="ds-quick-sub">રિવિઝન બુકિંગ</div>
+            </div>
+        </a>
+    <?php elseif (!$isJoined): ?>
         <a href="/public/student/queue.php" class="ds-quick-card is-amber">
             <div class="ds-quick-icon"><i class="bi bi-hourglass-split"></i></div>
             <div>
-                <div class="ds-quick-title">Waiting Queue</div>
-                <div class="ds-quick-sub">Live Position</div>
+                <div class="ds-quick-title">વેઇટિંગ ક્રમ</div>
+                <div class="ds-quick-sub">લાઇવ સ્થિતિ</div>
             </div>
         </a>
     <?php else: ?>
-        <a href="/public/student/notices.php" class="ds-quick-card is-amber">
-            <div class="ds-quick-icon"><i class="bi bi-bell"></i></div>
+        <a href="/public/student/profile.php#batchDetails" class="ds-quick-card is-purple">
+            <div class="ds-quick-icon"><i class="bi bi-clock-history"></i></div>
             <div>
-                <div class="ds-quick-title">Notices</div>
-                <div class="ds-quick-sub">Class Updates</div>
+                <div class="ds-quick-title">બેચ અને સમય</div>
+                <div class="ds-quick-sub">ક્લાસ શેડ્યૂલ</div>
             </div>
         </a>
-    <?php endif; ?>
-
-    <a href="/public/student/profile.php#batchDetails" class="ds-quick-card is-purple">
-        <div class="ds-quick-icon"><i class="bi bi-clock-history"></i></div>
-        <div>
-            <div class="ds-quick-title">Batch &amp; Timing</div>
-            <div class="ds-quick-sub">Schedule</div>
-        </div>
-    </a>
-</div>
-
-<!-- Profile & Fee Summary Card -->
-<div class="card-app" style="border-radius: 20px; padding: 18px;">
-    <div class="card-title" style="margin-bottom: 10px;">
-        <span><i class="bi bi-person-lines-fill"></i> Profile Summary</span>
-        <a href="/public/student/profile.php" class="text-primary small text-decoration-none fw-bold">View Full &rarr;</a>
-    </div>
-    <div class="info-row">
-        <span class="info-label"><i class="bi bi-telephone me-2 text-muted"></i>Mobile</span>
-        <span class="info-value font-monospace"><?= htmlspecialchars($s['student_mobile']) ?></span>
-    </div>
-    <div class="info-row">
-        <span class="info-label"><i class="bi bi-calendar2-week me-2 text-muted"></i>Batch</span>
-        <span class="info-value"><?= htmlspecialchars($assignedBatchLabel) ?></span>
-    </div>
-    <div class="info-row">
-        <span class="info-label"><i class="bi bi-plus-circle me-2 text-muted"></i>Extension</span>
-        <span class="info-value fw-bold text-dark"><?= $totalExtensionDays > 0 ? '+' . $totalExtensionDays . ' Days' : 'None' ?></span>
-    </div>
-    <div class="info-row">
-        <span class="info-label"><i class="bi bi-check-circle me-2 text-success"></i>Total Fee Paid</span>
-        <span class="info-value fw-bold text-success">₹<?= number_format($totalPaid) ?></span>
-    </div>
-    <?php if ($balanceDue > 0): ?>
-    <div class="info-row">
-        <span class="info-label"><i class="bi bi-exclamation-circle me-2 text-danger"></i>Balance Due</span>
-        <a href="/public/student/fees.php" class="info-value fw-bold text-danger text-decoration-none">₹<?= number_format($balanceDue) ?> (બાકી) &rsaquo;</a>
-    </div>
     <?php endif; ?>
 </div>
 

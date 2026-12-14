@@ -143,6 +143,12 @@ $businessName = get_setting('business_name', 'Devangi Sewing Classes');
                 <span>Notices</span>
             </a>
             <?php endif; ?>
+            <?php if (has_any_permission(['students.view', 'notices.manage'])): ?>
+            <a href="<?= url('public/learning_catalog.php') ?>" class="<?= str_contains($currentScript, 'learning_catalog.php') ? 'active' : '' ?>">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                <span>Learning &amp; Designs</span>
+            </a>
+            <?php endif; ?>
             <?php endif; ?>
 
             <?php if (has_any_permission(['roles.manage', 'users.manage', 'settings.manage', 'audit.view', 'import.manage'])): ?>

@@ -105,7 +105,7 @@ require_once __DIR__ . '/includes/header.php';
             
             <?php if ($step === 'enter_mobile'): ?>
                 <!-- Step 1: Enter Mobile Number -->
-                <form method="POST" action="">
+                <form method="POST" action="" id="sendOtpForm" onsubmit="dsLockSubmitBtn(this, 'OTP મોકલાઈ રહ્યો છે...');">
                     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(Session::csrfToken()) ?>">
                     <input type="hidden" name="action" value="send_otp">
                     <input type="hidden" name="login_mode" value="otp">
@@ -128,7 +128,7 @@ require_once __DIR__ . '/includes/header.php';
 
             <?php else: ?>
                 <!-- Step 2: Verify WhatsApp OTP -->
-                <form method="POST" action="">
+                <form method="POST" action="" id="verifyOtpForm" onsubmit="dsLockSubmitBtn(this, 'ચકાસણી થઈ રહી છે...');">
                     <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(Session::csrfToken()) ?>">
                     <input type="hidden" name="action" value="verify_otp">
                     <input type="hidden" name="login_mode" value="otp">
@@ -154,7 +154,7 @@ require_once __DIR__ . '/includes/header.php';
 
                     <div class="form-group mb-3">
                         <label class="form-label text-center d-block fw-bold" style="font-size: 0.92rem;">WhatsApp પર આવેલ ૬ આંકડાનો OTP દાખલ કરો</label>
-                        <input type="text" name="otp_code" class="form-control-app text-center fw-bold" style="font-size: 1.4rem; letter-spacing: 6px; height: 52px;" placeholder="• • • • • •" required autofocus maxlength="6" pattern="\d{6}" inputmode="numeric" autocomplete="one-time-code" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" value="">
+                        <input type="text" name="otp_code" id="otpCodeInput" class="form-control-app text-center fw-bold" style="font-size: 1.4rem; letter-spacing: 6px; height: 52px;" placeholder="• • • • • •" required autofocus maxlength="6" pattern="\d{6}" inputmode="numeric" autocomplete="one-time-code" oninput="dsHandleOtpInput(this)" value="">
                         <div class="d-flex justify-content-between align-items-center mt-2 px-1">
                             <span id="otpTimerText" class="text-muted small" style="font-size: 0.78rem; <?= $resendWait <= 0 ? 'display:none;' : '' ?>">
                                 <i class="bi bi-clock me-1"></i> <span id="countdownVal"><?= (int)$resendWait ?></span> સેકન્ડમાં ફરી મોકલી શકાશે
@@ -165,8 +165,8 @@ require_once __DIR__ . '/includes/header.php';
                         </div>
                     </div>
 
-                    <button type="submit" class="btn-app mb-2">
-                        Verify &amp; Login <i class="bi bi-arrow-right ms-1"></i>
+                    <button type="submit" id="verifyOtpBtn" class="btn-app mb-2">
+                        ચકાસો અને લોગિન કરો <i class="bi bi-arrow-right ms-1"></i>
                     </button>
                 </form>
 
@@ -241,5 +241,35 @@ require_once __DIR__ . '/includes/header.php';
     </div>
 
 </div>
+
+<script>
+function dsLockSubmitBtn(form, loadingText) {
+    if (!form || form.dataset.dsSubmitted === '1') return false;
+    var activeBtn = document.activeElement;
+    if (activeBtn && activeBtn.type === 'submit' && (activeBtn.value === 'change_mobile' || activeBtn.value === 'resend_otp')) {
+        return true;
+    }
+    form.dataset.dsSubmitted = '1';
+    var primaryBtn = form.querySelector('button[type="submit"]:not([name="action"])');
+    if (primaryBtn) {
+        setTimeout(function() {
+            primaryBtn.disabled = true;
+            primaryBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' + loadingText;
+        }, 0);
+    }
+    return true;
+}
+
+function dsHandleOtpInput(input) {
+    input.value = input.value.replace(/\D/g, '').slice(0, 6);
+    if (input.value.length === 6) {
+        var form = document.getElementById('verifyOtpForm');
+        if (form && form.dataset.dsSubmitted !== '1') {
+            dsLockSubmitBtn(form, 'ચકાસણી થઈ રહી છે...');
+            form.submit();
+        }
+    }
+}
+</script>
 
 <?php require_once __DIR__ . '/includes/footer.php'; ?>

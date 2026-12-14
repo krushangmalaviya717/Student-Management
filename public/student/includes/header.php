@@ -60,7 +60,7 @@ if ($student) {
 <html lang="gu">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title><?= htmlspecialchars($pageTitle ?? 'Devangi Student') ?></title>
     
     <!-- PWA Manifest & Meta Tags -->
@@ -85,6 +85,11 @@ if ($student) {
         window.__dsDeferredPrompt = e;
     });
     try {
+        var savedTheme = localStorage.getItem('ds_theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (savedTheme === 'dark' || (!savedTheme && prefersDark)) {
+            document.documentElement.setAttribute('data-theme', 'dark');
+        }
         if (sessionStorage.getItem('devangi_splash_seen') === '1') {
             document.documentElement.classList.add('ds-no-splash');
         }
@@ -94,48 +99,21 @@ if ($student) {
     } catch (e) {}
     </script>
 
-    <!-- Critical Inline Splash & Skeleton Loader CSS -->
+    <!-- Critical Inline Skeleton Loader CSS -->
     <style>
-        html {
-            background-color: #0f172a;
-            margin: 0;
-            padding: 0;
-        }
-        html.ds-no-splash, body {
+        html, body {
             background-color: #f8fafc;
             margin: 0;
             padding: 0;
         }
-        html.ds-no-splash #devangiSplash {
-            display: none !important;
+        html[data-theme="dark"],
+        html[data-theme="dark"] body {
+            background-color: #0b1120;
         }
         html.ds-standalone .pwa-install-trigger,
         html.ds-standalone #pwaInstallBtn,
         html.ds-standalone #pwaInstallCard {
             display: none !important;
-        }
-        #devangiSplash {
-            position: fixed;
-            inset: 0;
-            z-index: 99999;
-            background: radial-gradient(circle at 20% 20%, rgba(37, 99, 235, 0.35) 0%, transparent 45%),
-                        radial-gradient(circle at 80% 80%, rgba(16, 185, 129, 0.16) 0%, transparent 45%),
-                        linear-gradient(155deg, #070d1f 0%, #0f172a 48%, #1e3a8a 100%);
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-            transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-                        transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-                        visibility 0.28s ease;
-        }
-        #devangiSplash.is-hidden {
-            opacity: 0;
-            transform: scale(1.04);
-            visibility: hidden;
-            pointer-events: none;
         }
         .ds-logo-wrap {
             position: relative;
@@ -430,6 +408,29 @@ if ($student) {
     </style>
 
     <script>
+    function dsSyncThemeIcon() {
+        var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        var icon = document.getElementById('dsThemeIcon');
+        if (icon) {
+            icon.className = isDark ? 'bi bi-sun-fill text-warning' : 'bi bi-moon-stars';
+        }
+        var metaTheme = document.querySelector('meta[name="theme-color"]');
+        if (metaTheme) {
+            metaTheme.setAttribute('content', isDark ? '#0b1120' : '#0f172a');
+        }
+    }
+    function toggleDsTheme() {
+        var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        var next = isDark ? 'light' : 'dark';
+        if (next === 'dark') {
+            document.documentElement.setAttribute('data-theme', 'dark');
+        } else {
+            document.documentElement.removeAttribute('data-theme');
+        }
+        try { localStorage.setItem('ds_theme', next); } catch (e) {}
+        dsSyncThemeIcon();
+    }
+    document.addEventListener('DOMContentLoaded', dsSyncThemeIcon);
     function studentGoBack(e, fallbackUrl) {
         if (window.history.length > 1 && document.referrer && document.referrer.indexOf(window.location.host) !== -1) {
             if (e) e.preventDefault();
@@ -454,45 +455,19 @@ if ($student) {
     <span class="ds-ptr-label" id="dsPtrLabel">ખેંચો રિફ્રેશ કરવા</span>
 </div>
 
-<!-- Instant Brand Splash (First App Open Only) -->
-<div id="devangiSplash" role="status" aria-live="polite">
-    <div class="ds-logo-wrap">
-        <div class="ds-logo-glow"></div>
-        <div class="ds-spinner-ring" id="dsSpinnerRing"></div>
-        <div class="ds-logo-circle">
-            <img src="/public/student/assets/logo.png" alt="Devangi Student Logo">
-        </div>
-    </div>
-    <div class="ds-brand-name">Devangi Student</div>
-    <div class="ds-brand-sub">Devangi Sewing Classes</div>
-    <div class="ds-loader-pill" id="dsLoaderPill">
-        <div class="ds-dots"><span></span><span></span><span></span></div>
-        <span id="dsLoaderText">લોડ થઈ રહ્યું છે...</span>
-    </div>
-    <div class="ds-splash-footer">Student Management Portal</div>
-</div>
-
-<!-- Load stylesheets after splash markup so splash paints immediately with zero black screen -->
+<!-- Load stylesheets cleanly -->
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anek+Gujarati:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
 <link rel="stylesheet" href="/public/student/assets/css/student.css?v=<?= @filemtime(__DIR__ . '/../assets/css/student.css') ?: 11 ?>">
 <script>
 (function() {
-    var splash = document.getElementById('devangiSplash');
     var topBar = document.getElementById('dsTopProgress');
-    var firstOpen = !document.documentElement.classList.contains('ds-no-splash');
-    var splashStartedAt = Date.now();
     var skeletonTimer = null;
 
     function hideSplash() {
-        if (!splash) return;
-        document.documentElement.style.backgroundColor = '#f8fafc';
-        var elapsed = Date.now() - splashStartedAt;
-        var delay = firstOpen ? Math.max(0, 180 - elapsed) : 0;
-        setTimeout(function() {
-            splash.classList.add('is-hidden');
-        }, delay);
+        var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        document.documentElement.style.backgroundColor = isDark ? '#0b1120' : '#f8fafc';
     }
 
     var SOFT_NAV_PAGES = [
@@ -502,6 +477,10 @@ if ($student) {
         '/public/student/profile.php',
         '/public/student/notices.php',
         '/public/student/requests.php',
+        '/public/student/learning.php',
+        '/public/student/practice.php',
+        '/public/student/holidays.php',
+        '/public/student/measurements.php',
         '/public/student/info.php'
     ];
     var prefetchCache = Object.create(null);
@@ -733,20 +712,7 @@ if ($student) {
         });
     }
 
-    if (firstOpen) {
-        if (document.readyState !== 'loading') {
-            try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
-            hideSplash();
-        } else {
-            document.addEventListener('DOMContentLoaded', function() {
-                try { sessionStorage.setItem('devangi_splash_seen', '1'); } catch (e) {}
-                hideSplash();
-            }, { once: true });
-            setTimeout(hideSplash, 1800);
-        }
-    } else {
-        hideSplash();
-    }
+    hideSplash();
 
     window.addEventListener('pageshow', function(e) {
         if (e.persisted) {
@@ -902,15 +868,21 @@ if ($student) {
     <div class="header-actions">
         <!-- PWA Install button in header -->
         <button id="pwaInstallBtn" type="button" class="btn btn-sm btn-light text-primary rounded-pill px-3 fw-bold pwa-install-trigger" style="font-size: 0.8rem;" onclick="triggerPwaInstall();">
-            <i class="bi bi-download me-1"></i> Install App
+            <i class="bi bi-download me-1"></i> એપ ઇન્સ્ટોલ
         </button>
-        <a href="/public/student/notices.php" class="text-secondary text-decoration-none position-relative me-2 fs-5 d-inline-flex align-items-center justify-content-center" title="Notices" aria-label="Notices">
+        <button id="dsSearchBtn" type="button" class="ds-icon-btn" onclick="openDsSearch();" title="શોધો (Search)" aria-label="Search">
+            <i class="bi bi-search"></i>
+        </button>
+        <button id="dsThemeToggle" type="button" class="ds-icon-btn" onclick="toggleDsTheme();" title="થીમ બદલો (Light/Dark)" aria-label="Toggle Dark Mode">
+            <i class="bi bi-moon-stars" id="dsThemeIcon"></i>
+        </button>
+        <a href="/public/student/notices.php" class="text-secondary text-decoration-none position-relative me-2 fs-5 d-inline-flex align-items-center justify-content-center" title="સૂચનાઓ" aria-label="Notices">
             <i class="bi bi-bell"></i>
             <?php if ($hasUnreadNotices): ?>
                 <span class="ds-bell-dot" aria-label="Unread notice"></span>
             <?php endif; ?>
         </a>
-        <a href="/public/student/logout.php" class="text-secondary text-decoration-none fs-5" title="Logout">
+        <a href="/public/student/logout.php" class="text-secondary text-decoration-none fs-5" title="લોગઆઉટ">
             <i class="bi bi-box-arrow-right"></i>
         </a>
     </div>

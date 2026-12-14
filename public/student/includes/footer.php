@@ -1,33 +1,53 @@
 <?php if (is_student_logged_in()): ?>
 </div> <!-- End container-app -->
 
-<?php
-$stNav = current_student();
-$isJoinedNav = !empty($stNav['entry_date']) || !empty($stNav['joined_batch_id']) || in_array($stNav['status'] ?? '', ['active', 'extended', 'course_completed', 'joining_confirmed']);
-?>
-
 <!-- Mobile Bottom Navigation Bar -->
-<nav class="mobile-bottom-nav">
+<nav class="mobile-bottom-nav" aria-label="Primary Navigation">
     <a href="/public/student/dashboard.php" class="nav-item <?= ($activePage === 'dashboard') ? 'active' : '' ?>">
         <i class="bi bi-grid-fill"></i>
-        <span>Dashboard</span>
+        <span>હોમ</span>
     </a>
-    <?php if (!$isJoinedNav): ?>
-        <a href="/public/student/queue.php" class="nav-item <?= ($activePage === 'queue') ? 'active' : '' ?>">
-            <i class="bi bi-hourglass-split"></i>
-            <span>Waiting</span>
-        </a>
-    <?php endif; ?>
+    <a href="/public/student/notices.php" class="nav-item position-relative <?= ($activePage === 'notices') ? 'active' : '' ?>">
+        <i class="bi bi-bell-fill"></i>
+        <?php if (!empty($hasUnreadNotices)): ?>
+            <span class="ds-nav-dot" aria-label="Unread notices"></span>
+        <?php endif; ?>
+        <span>સૂચના</span>
+    </a>
     <a href="/public/student/fees.php" class="nav-item <?= ($activePage === 'fees') ? 'active' : '' ?>">
         <i class="bi bi-wallet2"></i>
-        <span>Fees</span>
+        <span>ફી</span>
     </a>
     <a href="/public/student/profile.php" class="nav-item <?= ($activePage === 'profile') ? 'active' : '' ?>">
         <i class="bi bi-person-fill"></i>
-        <span>Profile</span>
+        <span>પ્રોફાઇલ</span>
     </a>
 </nav>
 <?php endif; ?>
+
+<!-- Global Student Search Modal -->
+<div class="modal fade" id="dsSearchModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable" style="max-width: 460px; margin: 14px auto;">
+        <div class="modal-content border-0 shadow-lg ds-search-modal" style="border-radius: 20px; overflow: hidden;">
+            <div class="modal-body p-3">
+                <div class="ds-search-box">
+                    <i class="bi bi-search text-muted"></i>
+                    <input type="search" id="dsSearchInput" class="ds-search-input" placeholder="ફી, સૂચના, રજા, બેચ કે પહોંચ શોધો..." autocomplete="off">
+                    <button type="button" class="btn-close btn-sm" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+
+                <div class="ds-chip-group mt-2 mb-2" id="dsSearchQuickChips">
+                    <button type="button" class="ds-chip-btn" onclick="dsSetSearch('ફી')">ફી</button>
+                    <button type="button" class="ds-chip-btn" onclick="dsSetSearch('સૂચના')">સૂચના</button>
+                    <button type="button" class="ds-chip-btn" onclick="dsSetSearch('રજા')">રજા</button>
+                    <button type="button" class="ds-chip-btn" onclick="dsSetSearch('બેચ')">બેચ</button>
+                </div>
+
+                <div id="dsSearchResults" class="ds-search-results"></div>
+            </div>
+        </div>
+    </div>
+</div>
 
 <!-- Notification Blocked Guide Modal -->
 <div class="modal fade" id="pushBlockedModal" tabindex="-1" aria-hidden="true">
@@ -99,6 +119,117 @@ window.dsInitFaceAvatars = function() {
     });
 };
 window.dsInitFaceAvatars();
+
+(function() {
+    var quickPages = [
+        { type: 'પેજ', icon: 'bi-grid-fill', title: 'હોમ ડેશબોર્ડ', sub: 'કોર્સ પ્રગતિ અને મુખ્ય વિગતો', url: '/public/student/dashboard.php', keys: 'home dashboard કોર્સ પ્રગતિ ડેશબોર્ડ' },
+        { type: 'પેજ', icon: 'bi-wallet2', title: 'ફી અને પહોંચ', sub: 'જમા ફી, બાકી બિલ અને રસીદ', url: '/public/student/fees.php', keys: 'fee fees receipt invoice ફી પહોંચ રસીદ બિલ' },
+        { type: 'પેજ', icon: 'bi-bell-fill', title: 'સૂચના બોર્ડ (Notices)', sub: 'ક્લાસ અને રજાની અપડેટ્સ', url: '/public/student/notices.php', keys: 'notice notices update સૂચના નોટિસ રજા' },
+        { type: 'પેજ', icon: 'bi-calendar2-check', title: 'રજા / એક્સટેન્શન અરજી', sub: 'નવી રજા, મોકૂફી કે રી-કોર્સ અરજી', url: '/public/student/requests.php', keys: 'leave pause extension request રજા અરજી એક્સટેન્શન' },
+        { type: 'પેજ', icon: 'bi-journal-richtext', title: 'ડિઝાઇન અને નોટ્સ (Learning)', sub: 'સ્લીવ, બ્લાઉઝ, કુરતી ડિઝાઇન અને ચાર્ટ્સ/PDF', url: '/public/student/learning.php', keys: 'design sleeve blouse kurti chaniya choli pdf chart notes ડિઝાઇન નોટ્સ ચાર્ટ' },
+        { type: 'પેજ', icon: 'bi-scissors', title: 'પ્રેક્ટિસ / રિવિઝન સ્લોટ', sub: 'કોર્સ પૂર્ણ થયા બાદ મશીન પ્રેક્ટિસ બુકિંગ', url: '/public/student/practice.php', keys: 'practice alumni revision slot પ્રેક્ટિસ રિવિઝન સ્લોટ' },
+        { type: 'પેજ', icon: 'bi-calendar3', title: 'કોર્સ કેલેન્ડર અને રજાઓ', sub: 'ક્લાસની રજાઓ, Pause અને અંતિમ તારીખ', url: '/public/student/holidays.php', keys: 'calendar holiday end date pause કેલેન્ડર રજા અંતિમ તારીખ' },
+        { type: 'પેજ', icon: 'bi-rulers', title: 'મારી માપ બુક (Measurements)', sub: 'બ્લાઉઝ, કુરતી અને ડ્રેસના માપ સેવ/એડિટ કરો', url: '/public/student/measurements.php', keys: 'measurement maap blouse kurti book માપ બુક' },
+        { type: 'પેજ', icon: 'bi-person-fill', title: 'મારી પ્રોફાઇલ અને બેચ', sub: 'આઈડી કાર્ડ, બેચ સમય અને સેટિંગ્સ', url: '/public/student/profile.php', keys: 'profile batch time id card પ્રોફાઇલ બેચ સમય' },
+        { type: 'પેજ', icon: 'bi-hourglass-split', title: 'વેઇટિંગ ક્રમ (Queue)', sub: 'લાઇવ વેઇટિંગ સ્ટેટસ', url: '/public/student/queue.php', keys: 'waiting queue status વેઇટિંગ ક્રમ' },
+        { type: 'પેજ', icon: 'bi-award', title: 'સર્ટિફિકેટ', sub: 'કોર્સ પૂર્ણ થયાનું સર્ટિફિકેટ', url: '/public/student/certificate.php', keys: 'certificate સર્ટિફિકેટ' }
+    ];
+
+    var searchTimer = null;
+    var activeFetch = null;
+
+    function escHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, function(m) {
+            return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m];
+        });
+    }
+
+    function renderResults(items, q) {
+        var box = document.getElementById('dsSearchResults');
+        if (!box) return;
+        if (!items.length) {
+            box.innerHTML = '<div class="text-center text-muted py-4 small">"' + escHtml(q) + '" માટે કોઈ પરિણામ મળ્યું નથી.</div>';
+            return;
+        }
+        box.innerHTML = items.map(function(it) {
+            return '<a href="' + escHtml(it.url) + '" class="ds-search-item" onclick="dsCloseSearch();">' +
+                '<div class="ds-search-item-icon"><i class="bi ' + escHtml(it.icon) + '"></i></div>' +
+                '<div style="min-width:0;flex:1;">' +
+                    '<div class="ds-search-item-title">' + escHtml(it.title) + '</div>' +
+                    '<div class="ds-search-item-sub">' + escHtml(it.sub) + '</div>' +
+                '</div>' +
+                '<span class="ds-search-badge">' + escHtml(it.type) + '</span>' +
+            '</a>';
+        }).join('');
+    }
+
+    function runSearch(raw) {
+        var q = String(raw || '').trim();
+        var lower = q.toLowerCase();
+        var localMatches = !q
+            ? quickPages.slice(0, 5)
+            : quickPages.filter(function(p) {
+                return (p.title + ' ' + p.sub + ' ' + p.keys).toLowerCase().indexOf(lower) !== -1;
+            });
+
+        renderResults(localMatches, q);
+
+        if (q.length < 2) return;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function() {
+            if (activeFetch) {
+                try { activeFetch.abort(); } catch (e) {}
+            }
+            activeFetch = ('AbortController' in window) ? new AbortController() : null;
+            fetch('/public/student/search_api.php?q=' + encodeURIComponent(q), {
+                credentials: 'same-origin',
+                signal: activeFetch ? activeFetch.signal : undefined
+            }).then(function(r) { return r.ok ? r.json() : null; })
+              .then(function(data) {
+                  if (!data || !data.ok) return;
+                  var combined = localMatches.concat(data.results || []);
+                  renderResults(combined, q);
+              }).catch(function() {});
+        }, 200);
+    }
+
+    window.openDsSearch = function() {
+        var el = document.getElementById('dsSearchModal');
+        if (!el || !window.bootstrap || !window.bootstrap.Modal) return;
+        var modal = window.bootstrap.Modal.getOrCreateInstance(el);
+        modal.show();
+        var input = document.getElementById('dsSearchInput');
+        if (input) {
+            input.value = '';
+            runSearch('');
+            setTimeout(function() { input.focus(); }, 180);
+        }
+    };
+
+    window.dsCloseSearch = function() {
+        var el = document.getElementById('dsSearchModal');
+        if (!el || !window.bootstrap || !window.bootstrap.Modal) return;
+        var inst = window.bootstrap.Modal.getInstance(el);
+        if (inst) inst.hide();
+    };
+
+    window.dsSetSearch = function(term) {
+        var input = document.getElementById('dsSearchInput');
+        if (!input) return;
+        input.value = term;
+        input.focus();
+        runSearch(term);
+    };
+
+    document.addEventListener('DOMContentLoaded', function() {
+        var input = document.getElementById('dsSearchInput');
+        if (input) {
+            input.addEventListener('input', function() {
+                runSearch(input.value);
+            });
+        }
+    });
+})();
 </script>
 
 </body>
